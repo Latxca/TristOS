@@ -1,11 +1,14 @@
 BUILD := build
 ISO := $(BUILD)/tristos.iso
+CHECKSUMS := $(BUILD)/SHA256SUMS
+
 NASM ?= nasm
 CXX ?= g++
 LD ?= ld
 OBJCOPY ?= objcopy
 XORRISO ?= xorriso
 QEMU ?= qemu-system-x86_64
+SHA256 ?= shasum -a 256
 
 CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel
 LDFLAGS := -nostdlib -T kernel/linker.ld
@@ -34,7 +37,7 @@ KERNEL_OBJECTS := \
 
 DEPS := $(KERNEL_OBJECTS:.o=.d)
 
-.PHONY: all clean run smoke-test
+.PHONY: all clean run smoke-test checksum
 
 all: $(ISO)
 
@@ -65,6 +68,10 @@ $(BUILD)/boot.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 
 $(ISO): $(BUILD)/boot.img
 	$(XORRISO) -as mkisofs -b boot.img -no-emul-boot -boot-load-size 145 -boot-info-table -o $@ $(BUILD)
+
+checksum: $(ISO)
+	@$(SHA256) $(ISO) > $(CHECKSUMS)
+	@cat $(CHECKSUMS)
 
 run: $(ISO)
 	$(QEMU) -cdrom $(ISO)
