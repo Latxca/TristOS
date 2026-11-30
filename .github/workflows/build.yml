@@ -1,11 +1,14 @@
-name: Build TristOS
+name: Build TristOS (Main-Edition)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ Main-Edition ]
     tags: [ 'v*' ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ Main-Edition ]
+
+permissions:
+  contents: write
 
 jobs:
   build-iso:
@@ -38,8 +41,17 @@ jobs:
       - name: Upload ISO and checksum artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tristos-iso
+          name: tristos-main-edition-iso
           path: |
             build/tristos.iso
             build/SHA256SUMS
           if-no-files-output: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/tristos.iso
+            build/SHA256SUMS
+          generate_release_notes: true
