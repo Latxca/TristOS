@@ -3,20 +3,43 @@ name: Build TristOS
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
 
 jobs:
-  build:
+  build-iso:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Install build and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nasm xorriso qemu-system-x86
+          sudo apt-get install -y build-essential nasm xorriso python3 qemu-system-x86
 
-      - name: Build OS image
-        run: make
+      - name: Build ISO and checksums
+        run: |
+          make
+          SHA256=sha256sum make checksum
+
+      - name: QEMU boot smoke test
+        run: |
+          set -o pipefail
+          timeout --preserve-status 10s qemu-system-x86_64 \
+            -cdrom build/tristos.iso \
+            -m 256M \
+            -display none \
+            -serial stdio \
+            -no-reboot | tee build/qemu-boot.log
+          grep -vq "Triple fault" build/qemu-boot.log
+
+      - name: Upload ISO and checksum artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tristos-iso
+          path: |
+            build/tristos.iso
+            build/SHA256SUMS
+          if-no-files-output: error
