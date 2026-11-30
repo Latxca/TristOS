@@ -1,0 +1,21 @@
+# Build outputs and object files
+build/
+out/
+*.o
+*.d
+*.obj
+*.elf
+*.bin
+*.iso
+*.img
+*.vdi
+*.vmdk
+*.qcow2
+
+# Editor and OS clutter
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
