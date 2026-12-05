@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace trist::fs {
+namespace tristos::fs {
 
 inline constexpr uint32_t kRootInode = 1;
 inline constexpr uint32_t kInvalidInode = 0;
@@ -155,4 +155,4 @@ Status read_file_bytes(Volume* vol,
 
 const char* status_to_string(Status status);
 
-} // namespace trist::fs
+} // namespace tristos::fs
