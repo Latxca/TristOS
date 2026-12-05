@@ -15,6 +15,7 @@
 #include "processes.hpp"
 #include "services.hpp"
 #include "version.hpp"
+#include "uefi_boot.hpp"
 
 namespace Trist {
 
@@ -476,10 +477,33 @@ void setup_shell_and_invoker() {
     shell::init(ctx);
 }
 
+static void log_uefi_boot_info(const uefi::BootInfo* boot_info) {
+    if (boot_info == nullptr || boot_info->magic != uefi::kBootInfoMagic) {
+        console_write_line("boot: legacy BIOS path active");
+        return;
+    }
+
+    console_write_line("boot: UEFI BootInfo handoff detected");
+    if (boot_info->secure_boot.queried) {
+        console_write("uefi: SecureBoot=");
+        console_write_line(boot_info->secure_boot.secure_boot_enabled ? "ENABLED" : "DISABLED");
+        console_write("uefi: SetupMode=");
+        console_write_line(boot_info->secure_boot.setup_mode ? "ENABLED" : "DISABLED");
+    } else {
+        console_write_line("uefi: SecureBoot state unavailable");
+    }
+
+    console_write("uefi: memory map bytes=");
+    console_write_hex(boot_info->memory_map.map_size);
+    console_write(", desc_size=");
+    console_write_hex(boot_info->memory_map.descriptor_size);
+    console_write_line("");
+}
+
 } // namespace
 
-extern "C" void _start() __attribute__((section(".text._start"), noreturn));
-extern "C" void _start() {
+extern "C" void _start(const uefi::BootInfo* boot_info) __attribute__((section(".text._start"), noreturn));
+extern "C" void _start(const uefi::BootInfo* boot_info) {
     console_init();
     clock::initialize();
     console_write("TristOS ");
@@ -488,6 +512,8 @@ extern "C" void _start() {
     console_write_line(version::kLicenseShort);
     console_write_line(version::kCopyright);
     console_write_line("Executable format: .texe / version 1");
+
+    log_uefi_boot_info(boot_info);
 
     storage_selftest();
 
