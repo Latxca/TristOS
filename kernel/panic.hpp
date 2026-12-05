@@ -44,4 +44,4 @@ void trigger(Severity severity, const FaultContext& ctx, bool allow_continue = f
 // Helper check for CPU/thermal/MSR anomalies (e.g., thermal trip or machine check)
 void check_hardware_health();
 
-} // namespace tristos::panic
+} // namespace trist::panic
