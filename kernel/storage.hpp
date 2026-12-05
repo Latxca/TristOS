@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace tristos::storage {
+namespace trist::storage {
 
 inline constexpr size_t kMaxDeviceNameLen = 32;
 inline constexpr size_t kMaxStorageDevices = 16;
@@ -109,4 +109,4 @@ void destroy_ram_disk(BlockDevice* device);
 // Human-readable status helper for kernel logging
 const char* status_to_string(Status status);
 
-} // namespace tristos::storage
+} // namespace trist::storage
