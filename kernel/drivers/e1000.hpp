@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace tristos::drivers::e1000 {
+namespace trist::drivers::e1000 {
 
 inline constexpr uint16_t kVendorIntel        = 0x8086u;
 inline constexpr uint16_t kDevice82540Em      = 0x100Eu; // Standard QEMU e1000
@@ -49,4 +49,4 @@ size_t poll_receive_frame(void* ctx, uint8_t* out_frame, size_t max_len);
 
 const char* status_to_string(Status status);
 
-} // namespace tristos::drivers::e1000
+} // namespace trist::drivers::e1000
