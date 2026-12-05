@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace tristos::vm {
+namespace trist::vm {
 
 inline constexpr uint64_t kPageSize = 4096ULL;
 inline constexpr uint64_t kPageMask = ~(kPageSize - 1ULL);
@@ -114,4 +114,4 @@ const void* phys_to_virt_const(uint64_t phys_addr);
 
 const char* status_to_string(Status status);
 
-} // namespace tristos::vm
+} // namespace trist::vm
