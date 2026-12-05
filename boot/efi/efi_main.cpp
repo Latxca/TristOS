@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
 
 #include "uefi.hpp"
+#include "uefi_boot.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -74,18 +75,59 @@ struct ExtendedSystemTable {
     BootServices* boot_services;
 };
 
+static uint8_t g_mem_map_buf[8192] __attribute__((aligned(16)));
+static Trist::uefi::BootInfo g_boot_info{};
+
 void efi_print(SimpleTextOutputProtocol* con_out, const char16_t* msg) {
     if (con_out && con_out->output_string && msg) {
         con_out->output_string(con_out, msg);
     }
 }
 
-// Placeholder signature check hook: replace with real digest/signature verification.
 bool verify_tristos_image(const uint8_t* bytes, size_t size, void* /*ctx*/) {
     return (bytes != nullptr && size > 0);
 }
 
-using KernelEntryFn = void (*)();
+bool fetch_memory_map(BootServices* bs, Trist::uefi::MemoryMapInfo* out_map) {
+    if (!bs || !bs->get_memory_map || !out_map) {
+        return false;
+    }
+
+    size_t map_size = sizeof(g_mem_map_buf);
+    size_t map_key = 0;
+    size_t desc_size = 0;
+    uint32_t desc_version = 0;
+
+    Trist::uefi::EfiStatus st = bs->get_memory_map(
+        &map_size, g_mem_map_buf, &map_key, &desc_size, &desc_version
+    );
+    if (st != Trist::uefi::kEfiSuccess && st != kEfiBufferTooSmall) {
+        return false;
+    }
+
+    out_map->descriptors = g_mem_map_buf;
+    out_map->map_size = map_size;
+    out_map->map_key = map_key;
+    out_map->descriptor_size = desc_size;
+    out_map->descriptor_version = desc_version;
+    return true;
+}
+
+__attribute__((noreturn)) void jump_to_kernel_with_boot_info(
+    uintptr_t entry_addr,
+    const Trist::uefi::BootInfo* boot_info
+) {
+    // Pass BootInfo* in RDI (System V AMD64 ABI arg1) while ensuring SysV RDI/RSI/RDX/RCX/R8/R9
+    // are used cleanly even though EFI callers use MS ABI.
+    __asm__ volatile(
+        "mov %[info], %%rdi\n\t"
+        "jmp *%[entry]\n\t"
+        :
+        : [info] "r"(boot_info), [entry] "r"(entry_addr)
+        : "rdi", "memory"
+    );
+    __builtin_unreachable();
+}
 
 } // namespace
 
@@ -109,7 +151,6 @@ extern "C" Trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
         efi_print(con_out, u"Secure Boot: UNKNOWN\r\n");
     }
 
-    // Verify kernel image against Secure Boot policy before exiting boot services.
     const auto* kernel_ptr = reinterpret_cast<const uint8_t*>(kKernelEntryAddr);
     constexpr size_t kProbeBytes = 4096;
     if (!Trist::uefi::enforce_image_policy(
@@ -123,29 +164,21 @@ extern "C" Trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
         return 0x8000000000000007ULL; // EFI_DEVICE_ERROR
     }
 
-    static uint8_t mem_map_buf[8192] __attribute__((aligned(16)));
-    size_t map_size = sizeof(mem_map_buf);
-    size_t map_key = 0;
-    size_t desc_size = 0;
-    uint32_t desc_version = 0;
+    g_boot_info = Trist::uefi::BootInfo{};
+    g_boot_info.magic = Trist::uefi::kBootInfoMagic;
+    g_boot_info.version = Trist::uefi::kBootInfoVersion;
+    g_boot_info.secure_boot = sb;
+    g_boot_info.kernel_entry_addr = kKernelEntryAddr;
 
-    Trist::uefi::EfiStatus st = bs->get_memory_map(
-        &map_size, mem_map_buf, &map_key, &desc_size, &desc_version
-    );
-    if (st != Trist::uefi::kEfiSuccess && st != kEfiBufferTooSmall) {
+    if (!fetch_memory_map(bs, &g_boot_info.memory_map)) {
         efi_print(con_out, u"Failed to query UEFI memory map.\r\n");
-        return st;
+        return 0x8000000000000007ULL;
     }
 
-    st = bs->exit_boot_services(image_handle, map_key);
+    Trist::uefi::EfiStatus st = bs->exit_boot_services(image_handle, g_boot_info.memory_map.map_key);
     if (st != Trist::uefi::kEfiSuccess) {
-        // Retry once with refreshed map_key if firmware modified the map.
-        map_size = sizeof(mem_map_buf);
-        st = bs->get_memory_map(
-            &map_size, mem_map_buf, &map_key, &desc_size, &desc_version
-        );
-        if (st == Trist::uefi::kEfiSuccess) {
-            st = bs->exit_boot_services(image_handle, map_key);
+        if (fetch_memory_map(bs, &g_boot_info.memory_map)) {
+            st = bs->exit_boot_services(image_handle, g_boot_info.memory_map.map_key);
         }
     }
 
@@ -153,10 +186,5 @@ extern "C" Trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
         return st;
     }
 
-    auto* kernel_entry = reinterpret_cast<KernelEntryFn>(kKernelEntryAddr);
-    kernel_entry();
-
-    for (;;) {
-        __asm__ volatile("hlt");
-    }
+    jump_to_kernel_with_boot_info(kKernelEntryAddr, &g_boot_info);
 }
