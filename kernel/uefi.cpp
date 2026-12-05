@@ -34,6 +34,24 @@ SecureBootStatus query_secure_boot(SystemTable* system_table) {
     return status;
 }
 
+bool verify_fs_image_signature(const uint8_t* image_bytes, size_t image_size, void* user_ctx) {
+    if (image_bytes == nullptr || image_size == 0 || user_ctx == nullptr) {
+        return false;
+    }
+
+    const auto* ctx = static_cast<const FsSignatureVerifyContext*>(user_ctx);
+    if (ctx->volume == nullptr || !ctx->volume->mounted || ctx->file_path == nullptr || ctx->file_path[0] == '\0') {
+        return false;
+    }
+
+    const fs::FileRecord* rec = fs::find_path(ctx->volume, ctx->file_path);
+    if (rec == nullptr || !rec->in_use) {
+        return false;
+    }
+
+    return fs::verify_signature(ctx->volume, rec);
+}
+
 bool enforce_image_policy(const SecureBootStatus& sb,
                           const uint8_t* image_bytes,
                           size_t image_size,
