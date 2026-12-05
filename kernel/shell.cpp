@@ -118,6 +118,8 @@ void print_help() {
 
 void init(const CommandContext& ctx) {
     g_ctx = ctx;
+void (*on_version)() = nullptr;
+void (*on_license)() = nullptr;
 }
 
 bool execute_line(const char* raw_line, bool* out_should_exit) {
