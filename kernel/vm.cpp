@@ -1,6 +1,6 @@
 #include "vm.hpp"
 
-namespace tristos::vm {
+namespace trist::vm {
 namespace {
 
 inline constexpr size_t kPml4Shift = 39;
