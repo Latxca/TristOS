@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace tristos::arch::x86_64 {
+namespace trist::arch::x86_64 {
 
 // x86-64 segment selectors (low 2 bits encode RPL: 0 = Ring 0, 3 = Ring 3)
 inline constexpr uint16_t kKernelCodeSel = 0x08u; // Ring 0 64-bit code segment
@@ -76,4 +76,4 @@ extern "C" void context_switch_asm(tristos::proc::CpuContext* prev_ctx,
 
 const char* status_to_string(Status status);
 
-} // namespace tristos::arch::x86_64
+} // namespace trist::arch::x86_64
