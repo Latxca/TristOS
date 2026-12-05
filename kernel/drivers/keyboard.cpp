@@ -1,6 +1,6 @@
 #include "drivers/keyboard.hpp"
 
-namespace tristos::drivers {
+namespace trist::drivers {
 
 namespace {
 
@@ -163,4 +163,4 @@ char Keyboard::wait_char() {
     return ch;
 }
 
-} // namespace tristos::drivers
+} // namespace trist::drivers
