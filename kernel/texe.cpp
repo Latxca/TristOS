@@ -1,6 +1,6 @@
 #include "texe.hpp"
 
-namespace tristos::texe {
+namespace trist::texe {
 namespace {
 
 inline constexpr size_t kMaxStagedImages = 8;
@@ -347,4 +347,4 @@ const char* status_to_string(Status status) {
     }
 }
 
-} // namespace tristos::texe
+} // namespace trist::texe
