@@ -21,6 +21,8 @@ struct CommandContext {
     void (*on_defender)() = nullptr;
     void (*on_firewall)() = nullptr;
     void (*on_version)() = nullptr;
+    void (*on_version)() = nullptr;
+    void (*on_license)() = nullptr;
 };
 
 void init(const CommandContext& ctx);
