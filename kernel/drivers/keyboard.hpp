@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 
-namespace tristos::drivers {
+namespace trist::drivers {
 
 class Keyboard {
 public:
@@ -38,4 +38,4 @@ private:
 
 Keyboard& keyboard();
 
-} // namespace tristos::drivers
+} // namespace trist::drivers
