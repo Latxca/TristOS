@@ -14,7 +14,7 @@
 #include "services.hpp"
 #include "version.hpp"
 
-namespace trist {
+namespace tristos {
 
 static volatile uint16_t* const video = reinterpret_cast<volatile uint16_t*>(0xb8000);
 static uint32_t cursor;
@@ -23,6 +23,7 @@ static bool alt_down;
 
 static uint8_t g_ramdisk_backing[64 * 1024] __attribute__((aligned(4096)));
 static uint8_t g_ro_disk_backing[4096] __attribute__((aligned(4096)));
+static storage::BlockDevice* g_boot_block_dev = nullptr;
 
 static void security_menu();
 void lock_screen();
@@ -30,7 +31,9 @@ void lock_screen();
 static void taskbar_render() {
     const char* bar = " Start | Explorer | Command Prompt | Settings ";
     for (uint32_t i = 0; i < 80; ++i) video[24 * 80 + i] = 0x1720;
-    for (uint32_t i = 0; bar[i] != 0 && i < 80; ++i) video[24 * 80 + i] = static_cast<uint16_t>(0x1720 | static_cast<uint8_t>(bar[i]));
+    for (uint32_t i = 0; bar[i] != 0 && i < 80; ++i) {
+        video[24 * 80 + i] = static_cast<uint16_t>(0x1720 | static_cast<uint8_t>(bar[i]));
+    }
 }
 
 void console_init() {
@@ -40,6 +43,7 @@ void console_init() {
 }
 
 void console_write(const char* text) {
+    if (!text) return;
     while (*text != 0 && cursor < 80 * 25) {
         if (*text == '\n') cursor = ((cursor / 80) + 1) * 80;
         else video[cursor++] = static_cast<uint16_t>(0x0700 | static_cast<uint8_t>(*text));
@@ -56,7 +60,10 @@ void console_write_hex(uint64_t value) {
     const char digits[] = "0123456789abcdef";
     char output[17];
     output[16] = 0;
-    for (int i = 15; i >= 0; --i) { output[i] = digits[value & 0xf]; value >>= 4; }
+    for (int i = 15; i >= 0; --i) {
+        output[i] = digits[value & 0xf];
+        value >>= 4;
+    }
     console_write(output);
 }
 
@@ -70,7 +77,7 @@ static bool bytes_equal(const void* a, const void* b, uint32_t len) {
 }
 
 static void storage_selftest() {
-    using namespace tristos::storage;
+    using namespace storage;
 
     Status st = init();
     if (st != Status::Ok) {
@@ -138,12 +145,15 @@ static void storage_selftest() {
         destroy_ram_disk(ro_dev);
     }
 
+    g_boot_block_dev = dev;
     console_write_line("storage: ram0 registered and selftest PASSED");
 }
 
 static uint8_t keyboard_read() {
     uint8_t status;
-    do { asm volatile("inb %1, %0" : "=a"(status) : "Nd"(static_cast<uint16_t>(0x64))); } while ((status & 1) == 0);
+    do {
+        asm volatile("inb %1, %0" : "=a"(status) : "Nd"(static_cast<uint16_t>(0x64)));
+    } while ((status & 1) == 0);
     uint8_t scan_code;
     asm volatile("inb %1, %0" : "=a"(scan_code) : "Nd"(static_cast<uint16_t>(0x60)));
     return scan_code;
@@ -187,7 +197,10 @@ void console_read_line(char* buffer, uint32_t capacity, bool echo = true) {
             return;
         }
         if (scan == 0x0e) {
-            if (length != 0) { --length; if (echo) console_write("\b \b"); }
+            if (length != 0) {
+                --length;
+                if (echo) console_write("\b \b");
+            }
             continue;
         }
         char key = key_for_scan(scan, shift);
@@ -214,7 +227,10 @@ static void security_menu() {
     console_read_line(choice, sizeof(choice));
     if (choice[0] == 'l') lock_screen();
     else if (choice[0] == 's') console_write_line("Signed out; non-SYSTEM and non-TrustedInstaller processes stopped.");
-    else if (choice[0] == 'p') { console_write_line("Power off requested."); for (;;) asm volatile("hlt"); }
+    else if (choice[0] == 'p') {
+        console_write_line("Power off requested.");
+        for (;;) asm volatile("hlt");
+    }
 }
 
 void lock_screen() {
@@ -248,9 +264,7 @@ void command_prompt() {
         console_read_line(command, sizeof(command));
         if (command_is(command, "help")) {
             console_write_line("help  dir  explorer  settings  password  devices  taskmgr  defender  firewall  wifi  bluetooth  browser  calc  photos  videos  time  ver  exit");
-        } else if (command_is(command, "dir")) {
-            explorer();
-        } else if (command_is(command, "explorer")) {
+        } else if (command_is(command, "dir") || command_is(command, "explorer")) {
             explorer();
         } else if (command_is(command, "settings")) {
             settings_app();
@@ -280,7 +294,7 @@ void command_prompt() {
         } else if (command_is(command, "time")) {
             console_write_line("The system clock is shown in the top-right corner.");
         } else if (command_is(command, "ver")) {
-            console_write_line("TristOS 3.4 x64");
+            console_write_line("TristOS 3.6 x64");
         } else if (command_is(command, "exit")) {
             return;
         } else if (command[0] != 0) {
@@ -302,9 +316,10 @@ extern "C" void _start() {
     storage_selftest();
 
     static fs::Volume volume;
-    fs::format(&volume);
+    fs::format(&volume, g_boot_block_dev);
     fs::create_directory(&volume, fs::kRootInode, "System", 0, users::kGroupAdmins);
     fs::create_directory(&volume, fs::kRootInode, "Users", 0, users::kGroupAdmins);
+
     const fs::FileRecord* system_directory = fs::find(&volume, "System");
     const fs::FileRecord* users_directory = fs::find(&volume, "Users");
     if (system_directory != nullptr) {
@@ -319,14 +334,21 @@ extern "C" void _start() {
         fs::create_owned(&volume, system_directory->inode, "pdfviewer.texe", 1, false, false, 0, users::kGroupAdmins);
         fs::create_owned(&volume, system_directory->inode, "office.texe", 1, false, true, 0, users::kGroupAdmins);
     }
-    if (users_directory != nullptr) fs::create_owned(&volume, users_directory->inode, "Public", 0, true, false, 0, users::kGroupUsers);
+    if (users_directory != nullptr) {
+        fs::create_owned(&volume, users_directory->inode, "Public", 0, true, false, 0, users::kGroupUsers);
+    }
     fs::create(&volume, "webbrowser.texe", 1, false);
     fs::create(&volume, "calculator.texe", 1, false);
     fs::create(&volume, "photos.texe", 1, false);
     fs::create(&volume, "videos.texe", 1, false);
+
     const fs::FileRecord* signed_system = fs::find_path(&volume, "/System/locksystem.texe");
-    if (signed_system != nullptr && fs::verify_signature(&volume, signed_system)) console_write_line("securityd: system signature verified");
-    else console_write_line("securityd: system signature failure");
+    if (signed_system != nullptr && fs::verify_signature(&volume, signed_system)) {
+        console_write_line("securityd: system signature verified");
+    } else {
+        console_write_line("securityd: system signature failure");
+    }
+
     console_write_line("T: NTFS-compatible volume mounted");
     console_write_line("ChaCha20-256 encrypted file support enabled");
     console_write_line("System files are sealed with integrity signatures");
@@ -350,14 +372,18 @@ extern "C" void _start() {
     static net::NetworkState network;
     net::initialize(&network);
     net::show_status(&network);
-    if (net::sync_time_from_internet(&network)) console_write_line("Internet time synchronization available");
-    else console_write_line("Internet time unavailable; setup will set the RTC manually.");
+    if (net::sync_time_from_internet(&network)) {
+        console_write_line("Internet time synchronization available");
+    } else {
+        console_write_line("Internet time unavailable; setup will set the RTC manually.");
+    }
 
     static users::UserDatabase user_database;
     users::initialize(&user_database);
     if (users::first_boot(&user_database)) users::run_oobe(&user_database);
     users::User* active_user = &user_database.accounts[1];
     set_active_user(active_user);
+
     if (users_directory != nullptr) {
         fs::create_owned(&volume, users_directory->inode, active_user->name, 0, true, false, 1, users::kGroupAdmins);
         const fs::FileRecord* home = fs::find_child(&volume, users_directory->inode, active_user->name);
@@ -367,6 +393,9 @@ extern "C" void _start() {
             fs::create_app_data(&volume, home->inode, "webbrowser.texe", 1, users::kGroupAdmins);
         }
     }
+
+    fs::sync(&volume);
+
     users::show_accounts(&user_database);
     users::show_groups();
 
@@ -379,4 +408,4 @@ extern "C" void _start() {
     }
 }
 
-} // namespace trist
+} // namespace tristos
