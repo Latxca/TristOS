@@ -19,6 +19,11 @@
 namespace Trist {
 
 static volatile uint16_t* const video = reinterpret_cast<volatile uint16_t*>(0xb8000);
+static constexpr uint32_t kVgaCols = 80;
+static constexpr uint32_t kVgaRows = 25;
+static constexpr uint32_t kScrollableRows = 24;
+
+static uint8_t g_text_attr = 0x07;
 static uint32_t cursor;
 static bool ctrl_down;
 static bool alt_down;
@@ -34,34 +39,106 @@ static uint8_t g_texe_load_buf[kMaxTexeImageBytes];
 static void security_menu();
 void lock_screen();
 
+static uint16_t make_vga_cell(char ch, uint8_t attr) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(attr) << 8) | static_cast<uint8_t>(ch));
+}
+
 static void taskbar_render() {
     const char* bar = " Start | Explorer | Command Prompt | Settings ";
-    for (uint32_t i = 0; i < 80; ++i) video[24 * 80 + i] = 0x1720;
-    for (uint32_t i = 0; bar[i] != 0 && i < 80; ++i) {
-        video[24 * 80 + i] = static_cast<uint16_t>(0x1720 | static_cast<uint8_t>(bar[i]));
+    constexpr uint8_t kBarAttr = 0x17;
+    for (uint32_t i = 0; i < kVgaCols; ++i) {
+        video[24 * kVgaCols + i] = make_vga_cell(' ', kBarAttr);
     }
+    for (uint32_t i = 0; bar[i] != 0 && i < kVgaCols; ++i) {
+        video[24 * kVgaCols + i] = make_vga_cell(bar[i], kBarAttr);
+    }
+}
+
+static void scroll_up_one_row() {
+    for (uint32_t row = 0; row + 1 < kScrollableRows; ++row) {
+        for (uint32_t col = 0; col < kVgaCols; ++col) {
+            video[row * kVgaCols + col] = video[(row + 1) * kVgaCols + col];
+        }
+    }
+    const uint16_t blank = make_vga_cell(' ', g_text_attr);
+    for (uint32_t col = 0; col < kVgaCols; ++col) {
+        video[(kScrollableRows - 1) * kVgaCols + col] = blank;
+    }
+    if (cursor >= kVgaCols) {
+        cursor -= kVgaCols;
+    } else {
+        cursor = 0;
+    }
+    taskbar_render();
+}
+
+static void ensure_cursor_visible() {
+    while (cursor >= kScrollableRows * kVgaCols) {
+        scroll_up_one_row();
+    }
+}
+
+void console_set_color(uint8_t attr) {
+    g_text_attr = attr;
+    const uint16_t blank = make_vga_cell(' ', g_text_attr);
+    for (uint32_t i = 0; i < kScrollableRows * kVgaCols; ++i) {
+        const uint8_t ch = static_cast<uint8_t>(video[i] & 0x00FF);
+        video[i] = make_vga_cell(static_cast<char>(ch), g_text_attr);
+        if (ch == 0) {
+            video[i] = blank;
+        }
+    }
+    taskbar_render();
 }
 
 void console_init() {
     cursor = 0;
-    for (uint32_t i = 0; i < 80 * 25; ++i) video[i] = 0x0720;
+    const uint16_t blank = make_vga_cell(' ', g_text_attr);
+    for (uint32_t i = 0; i < kScrollableRows * kVgaCols; ++i) {
+        video[i] = blank;
+    }
+    for (uint32_t i = kScrollableRows * kVgaCols; i < kVgaRows * kVgaCols; ++i) {
+        video[i] = make_vga_cell(' ', 0x17);
+    }
     taskbar_render();
 }
 
 void console_write(const char* text) {
     if (!text) return;
-    while (*text != 0 && cursor < 80 * 25) {
-        if (*text == '\n') cursor = ((cursor / 80) + 1) * 80;
-        else if (*text == '\b') {
+    while (*text != 0) {
+        char ch = *text++;
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch == '\n') {
+            cursor = ((cursor / kVgaCols) + 1) * kVgaCols;
+            ensure_cursor_visible();
+            continue;
+        }
+        if (ch == '\t') {
+            uint32_t next_tab = ((cursor / 4) + 1) * 4;
+            uint32_t row_end = ((cursor / kVgaCols) + 1) * kVgaCols;
+            if (next_tab > row_end) next_tab = row_end;
+            while (cursor < next_tab) {
+                ensure_cursor_visible();
+                video[cursor++] = make_vga_cell(' ', g_text_attr);
+            }
+            ensure_cursor_visible();
+            continue;
+        }
+        if (ch == '\b') {
             if (cursor > 0) {
                 --cursor;
-                video[cursor] = 0x0720;
+                video[cursor] = make_vga_cell(' ', g_text_attr);
             }
-        } else {
-            video[cursor++] = static_cast<uint16_t>(0x0700 | static_cast<uint8_t>(*text));
+            continue;
         }
-        ++text;
+
+        ensure_cursor_visible();
+        video[cursor++] = make_vga_cell(ch, g_text_attr);
+        ensure_cursor_visible();
     }
+    taskbar_render();
 }
 
 void console_write_line(const char* text) {
@@ -380,9 +457,12 @@ void setup_shell_and_invoker() {
     invoker::register_texe("/System/tristexplorer.texe", texe_explorer_entry);
 
     shell::CommandContext ctx{};
+    ctx.volume = &g_volume;
     ctx.write = console_write;
     ctx.write_line = console_write_line;
     ctx.read_line = console_read_line;
+    ctx.clear_screen = console_init;
+    ctx.set_color = console_set_color;
     ctx.tick = bridge_tick;
     ctx.invoke_texe = bridge_invoke_texe;
     ctx.on_explorer = explorer;
@@ -392,6 +472,7 @@ void setup_shell_and_invoker() {
     ctx.on_defender = bridge_defender;
     ctx.on_firewall = bridge_firewall;
     ctx.on_version = bridge_version;
+    ctx.on_license = bridge_license;
     shell::init(ctx);
 }
 
@@ -403,7 +484,8 @@ extern "C" void _start() {
     clock::initialize();
     console_write("TristOS ");
     console_write_line(version::kVersion);
-    console_write_line("C++ kernel online - MIT licensed");
+    console_write("C++ kernel online - ");
+    console_write_line(version::kLicenseShort);
     console_write_line(version::kCopyright);
     console_write_line("Executable format: .texe / version 1");
 
