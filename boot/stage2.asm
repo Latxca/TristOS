@@ -1,9 +1,12 @@
 bits 16
 org 0x8000
 
-KERNEL_LOAD_SEGMENT equ 0x1000
-KERNEL_SECTORS equ 256
-KERNEL_START_SECTOR equ 17
+KERNEL_LOAD_SEGMENT_1 equ 0x1000
+KERNEL_LOAD_SEGMENT_2 equ 0x2000
+KERNEL_CHUNK_SECTORS  equ 128
+KERNEL_TOTAL_SECTORS  equ 256
+KERNEL_START_SECTOR_1 equ 17
+KERNEL_START_SECTOR_2 equ (KERNEL_START_SECTOR_1 + KERNEL_CHUNK_SECTORS)
 
 start:
     cli
@@ -11,7 +14,7 @@ start:
     mov ds, ax
     mov es, ax
     mov ss, ax
-    mov sp, 0x7c00
+    mov sp, 0x7000
     sti
     mov [boot_drive], dl
     cmp byte [0x7bff], 1
@@ -53,7 +56,14 @@ diagnostics:
 boot_kernel:
     mov si, loading_kernel
     call print
-    mov si, kernel_packet
+
+    mov si, kernel_packet_1
+    mov dl, [boot_drive]
+    mov ah, 0x42
+    int 0x13
+    jc disk_error
+
+    mov si, kernel_packet_2
     mov dl, [boot_drive]
     mov ah, 0x42
     int 0x13
@@ -142,7 +152,7 @@ enter_long_mode:
 
     mov esi, 0x10000
     mov edi, 0x100000
-    mov ecx, (KERNEL_SECTORS * 512) / 4
+    mov ecx, (KERNEL_TOTAL_SECTORS * 512) / 4
     rep movsd
 
     mov edi, 0xa000
@@ -191,12 +201,20 @@ disk_error_message db 13, 10, 'Kernel read failed.', 13, 10, 0
 halted_message db 13, 10, 'System halted.', 13, 10, 0
 
 align 8
-kernel_packet:
+kernel_packet_1:
     db 0x10, 0
-    dw KERNEL_SECTORS
+    dw KERNEL_CHUNK_SECTORS
     dw 0x0000
-    dw KERNEL_LOAD_SEGMENT
-    dq KERNEL_START_SECTOR
+    dw KERNEL_LOAD_SEGMENT_1
+    dq KERNEL_START_SECTOR_1
+
+align 8
+kernel_packet_2:
+    db 0x10, 0
+    dw KERNEL_CHUNK_SECTORS
+    dw 0x0000
+    dw KERNEL_LOAD_SEGMENT_2
+    dq KERNEL_START_SECTOR_2
 
 gdt_start:
     dq 0
