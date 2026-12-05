@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace tristos::panic {
+namespace trist::panic {
 
 enum class Severity : uint8_t {
     Stupidity = 0,          // Recoverable / invalid input / app or logic error -> Yellow Screen
