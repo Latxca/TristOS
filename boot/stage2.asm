@@ -2,7 +2,7 @@ bits 16
 org 0x8000
 
 KERNEL_LOAD_SEGMENT equ 0x1000
-KERNEL_SECTORS equ 128
+KERNEL_SECTORS equ 256
 KERNEL_START_SECTOR equ 17
 
 start:
@@ -128,14 +128,6 @@ enter_long_mode:
 
     mov eax, cr0
     and eax, 0x7fffffff
-    mov cr0, eax
-
-    mov esi, 0x10000
-    mov edi, 0x100000
-    mov ecx, (KERNEL_SECTORS * 512) / 4
-    rep movsd
-
-    mov eax, cr0
     or eax, 1
     mov cr0, eax
 
@@ -147,6 +139,11 @@ enter_long_mode:
     mov ds, ax
     mov es, ax
     mov ss, ax
+
+    mov esi, 0x10000
+    mov edi, 0x100000
+    mov ecx, (KERNEL_SECTORS * 512) / 4
+    rep movsd
 
     mov edi, 0xa000
     xor eax, eax
