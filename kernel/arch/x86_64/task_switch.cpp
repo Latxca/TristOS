@@ -1,7 +1,7 @@
 #include "task_switch.hpp"
 #include "../../vm.hpp"
 
-namespace tristos::arch::x86_64 {
+namespace trist::arch::x86_64 {
 namespace {
 
 TaskStateSegment g_tss{};
