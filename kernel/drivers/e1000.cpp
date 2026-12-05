@@ -1,6 +1,6 @@
 #include "e1000.hpp"
 
-namespace tristos::drivers::e1000 {
+namespace trist::drivers::e1000 {
 namespace {
 
 // Intel 8254x / e1000 MMIO register offsets
@@ -421,4 +421,4 @@ const char* status_to_string(Status status) {
     }
 }
 
-} // namespace tristos::drivers::e1000
+} // namespace trist::drivers::e1000
