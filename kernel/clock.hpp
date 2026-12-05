@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-namespace tristos::clock {
+namespace trist::clock {
 
 struct DateTime {
     uint8_t second;
