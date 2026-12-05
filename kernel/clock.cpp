@@ -1,6 +1,6 @@
 #include "clock.hpp"
 
-namespace trist::clock {
+namespace tristos::clock {
 
 static DateTime current;
 static volatile uint16_t* const video = reinterpret_cast<volatile uint16_t*>(0xb8000);
