@@ -67,4 +67,53 @@ InvokeResult invoke(const char* name_or_path, const InvokeArgs* args = nullptr);
 
 const char* status_to_string(Status status);
 
+#include "fs.hpp"
+#include "invoker.hpp"
+
+namespace {
+
+// Static staging buffer for loading a .texe image from Trist::fs without heap allocation.
+// Adjust size if your .texe payloads grow larger.
+constexpr size_t kMaxTexeImageBytes = 32 * 1024;
+uint8_t g_texe_load_buf[kMaxTexeImageBytes];
+
+bool load_texe_from_fs(const char* path_or_name,
+                       const uint8_t** out_bytes,
+                       size_t* out_size,
+                       void* context) {
+    if (!path_or_name || !out_bytes || !out_size || !context) {
+        return false;
+    }
+
+    auto* vol = static_cast<Trist::fs::Volume*>(context);
+    if (!vol || !vol->mounted) {
+        return false;
+    }
+
+    const Trist::fs::FileRecord* rec = Trist::fs::find_path(vol, path_or_name);
+    if (!rec || !rec->in_use) {
+        return false;
+    }
+    if (rec->size_bytes == 0 || rec->size_bytes > kMaxTexeImageBytes) {
+        return false;
+    }
+
+    size_t bytes_read = 0;
+    Trist::fs::Status st = Trist::fs::read_file_bytes(
+        vol,
+        path_or_name,
+        0,
+        static_cast<size_t>(rec->size_bytes),
+        g_texe_load_buf,
+        &bytes_read
+    );
+    if (st != Trist::fs::Status::Ok || bytes_read != static_cast<size_t>(rec->size_bytes)) {
+        return false;
+    }
+
+    *out_bytes = g_texe_load_buf;
+    *out_size = bytes_read;
+    return true;
+}
+
 } // namespace Trist::invoker
