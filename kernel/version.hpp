@@ -12,7 +12,7 @@ inline constexpr uint16_t kMajor = 3;
 inline constexpr uint16_t kMinor = 6;
 inline constexpr uint16_t kPatch = 0;
 
-inline constexpr const char* kVersion = "3.6 x64";
+inline constexpr const char* kVersion = "3.8 x64";
 inline constexpr const char* kProductName = "TristOS";
 inline constexpr const char* kCodename = "Main-Edition";
 inline constexpr const char* kArchitecture = "x86_64";
