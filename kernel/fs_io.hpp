@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace tristos::fsio {
+namespace trist::fsio {
 
 inline constexpr size_t BLOCK_SIZE = 512;
 inline constexpr size_t MAX_OPEN_FILES = 32;
@@ -63,4 +63,4 @@ IoStatus stat(const char* path, FileInfo& out_info);
 IoStatus read_block(uint64_t lba, uint8_t out_block[BLOCK_SIZE]);
 IoStatus write_block(uint64_t lba, const uint8_t in_block[BLOCK_SIZE]);
 
-} // namespace tristos::fsio
+} // namespace trist::fsio
