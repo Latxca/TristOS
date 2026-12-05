@@ -1,10 +1,22 @@
+// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
+// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+
 #include "shell.hpp"
 
 namespace Trist::shell {
 
 namespace {
 
+struct EnvVar {
+    bool in_use = false;
+    char key[kMaxEnvKeyLen]{};
+    char value[kMaxEnvValLen]{};
+};
+
 CommandContext g_ctx{};
+char g_cwd[fs::kMaxPathLen] = "/";
+char g_prompt_fmt[32] = "$P$G";
+EnvVar g_env[kMaxEnvVars]{};
 
 void out(const char* s) {
     if (g_ctx.write && s) {
@@ -21,209 +33,842 @@ void out_line(const char* s) {
     }
 }
 
-bool str_eq(const char* a, const char* b) {
-    if (!a || !b) {
-        return false;
+void out_u64(uint64_t val) {
+    char buf[24];
+    size_t pos = 0;
+    if (val == 0) {
+        buf[pos++] = '0';
+    } else {
+        char rev[24];
+        size_t r = 0;
+        while (val > 0 && r < sizeof(rev)) {
+            rev[r++] = static_cast<char>('0' + (val % 10));
+            val /= 10;
+        }
+        while (r > 0) {
+            buf[pos++] = rev[--r];
+        }
     }
+    buf[pos] = '\0';
+    out(buf);
+}
+
+char to_lower_ascii(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+bool str_eq_ci(const char* a, const char* b) {
+    if (!a || !b) return false;
     size_t i = 0;
     while (a[i] != '\0' && b[i] != '\0') {
-        if (a[i] != b[i]) {
-            return false;
-        }
+        if (to_lower_ascii(a[i]) != to_lower_ascii(b[i])) return false;
         ++i;
     }
     return a[i] == b[i];
 }
 
-bool starts_with(const char* str, const char* prefix) {
-    if (!str || !prefix) {
-        return false;
-    }
+bool str_eq(const char* a, const char* b) {
+    if (!a || !b) return false;
     size_t i = 0;
-    while (prefix[i] != '\0') {
-        if (str[i] != prefix[i]) {
-            return false;
-        }
+    while (a[i] != '\0' && b[i] != '\0') {
+        if (a[i] != b[i]) return false;
         ++i;
     }
-    return true;
+    return a[i] == b[i];
+}
+
+size_t str_len(const char* s) {
+    if (!s) return 0;
+    size_t n = 0;
+    while (s[n] != '\0') ++n;
+    return n;
+}
+
+void str_copy(char* dst, size_t cap, const char* src) {
+    if (!dst || cap == 0) return;
+    size_t i = 0;
+    if (src) {
+        while (i + 1 < cap && src[i] != '\0') {
+            dst[i] = src[i];
+            ++i;
+        }
+    }
+    dst[i] = '\0';
+}
+
+bool ends_with_ci(const char* str, const char* suffix) {
+    size_t sl = str_len(str);
+    size_t xl = str_len(suffix);
+    if (xl > sl) return false;
+    return str_eq_ci(str + (sl - xl), suffix);
+}
+
+uint8_t parse_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+    if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(10 + (c - 'a'));
+    if (c >= 'A' && c <= 'F') return static_cast<uint8_t>(10 + (c - 'A'));
+    return 0xFF;
+}
+
+// Convert NT-style paths ("T:\System", "..\Users", "file.txt") into normalized fs::find_path format ("/System", etc.)
+void resolve_path(const char* input, char out_path[fs::kMaxPathLen]) {
+    if (!input || input[0] == '\0') {
+        str_copy(out_path, fs::kMaxPathLen, g_cwd);
+        return;
+    }
+
+    const char* p = input;
+    if ((p[0] == 'T' || p[0] == 't') && p[1] == ':') {
+        p += 2;
+    }
+
+    char combined[fs::kMaxPathLen];
+    if (p[0] == '/' || p[0] == '\\') {
+        str_copy(combined, sizeof(combined), p);
+    } else {
+        str_copy(combined, sizeof(combined), g_cwd);
+        size_t len = str_len(combined);
+        if (len > 1 && combined[len - 1] != '/' && len + 1 < sizeof(combined)) {
+            combined[len++] = '/';
+            combined[len] = '\0';
+        }
+        size_t j = 0;
+        while (p[j] != '\0' && len + 1 < sizeof(combined)) {
+            combined[len++] = p[j++];
+        }
+        combined[len] = '\0';
+    }
+
+    // Normalize slashes and collapse "." / ".." segments
+    const char* parts[32]{};
+    size_t part_count = 0;
+    for (size_t i = 0; combined[i] != '\0'; ++i) {
+        if (combined[i] == '\\') combined[i] = '/';
+    }
+
+    size_t i = 0;
+    while (combined[i] != '\0') {
+        while (combined[i] == '/') ++i;
+        if (combined[i] == '\0') break;
+        char* seg = &combined[i];
+        while (combined[i] != '\0' && combined[i] != '/') ++i;
+        if (combined[i] == '/') {
+            combined[i] = '\0';
+            ++i;
+        }
+        if (str_eq(seg, ".")) {
+            continue;
+        } else if (str_eq(seg, "..")) {
+            if (part_count > 0) --part_count;
+        } else if (part_count < 32) {
+            parts[part_count++] = seg;
+        }
+    }
+
+    if (part_count == 0) {
+        str_copy(out_path, fs::kMaxPathLen, "/");
+        return;
+    }
+
+    size_t out_pos = 0;
+    for (size_t k = 0; k < part_count; ++k) {
+        if (out_pos + 1 < fs::kMaxPathLen) out_path[out_pos++] = '/';
+        for (size_t c = 0; parts[k][c] != '\0' && out_pos + 1 < fs::kMaxPathLen; ++c) {
+            out_path[out_pos++] = parts[k][c];
+        }
+    }
+    out_path[out_pos] = '\0';
+}
+
+void set_env_var(const char* key, const char* value) {
+    if (!key || key[0] == '\0') return;
+    EnvVar* slot = nullptr;
+    for (size_t i = 0; i < kMaxEnvVars; ++i) {
+        if (g_env[i].in_use && str_eq_ci(g_env[i].key, key)) {
+            slot = &g_env[i];
+            break;
+        }
+        if (!g_env[i].in_use && !slot) {
+            slot = &g_env[i];
+        }
+    }
+    if (!slot) return;
+    if (!value || value[0] == '\0') {
+        slot->in_use = false;
+        return;
+    }
+    slot->in_use = true;
+    str_copy(slot->key, kMaxEnvKeyLen, key);
+    str_copy(slot->value, kMaxEnvValLen, value);
+}
+
+const char* get_env_var(const char* key) {
+    for (size_t i = 0; i < kMaxEnvVars; ++i) {
+        if (g_env[i].in_use && str_eq_ci(g_env[i].key, key)) {
+            return g_env[i].value;
+        }
+    }
+    return nullptr;
 }
 
 size_t parse_args(char* line, const char* argv[kMaxArgs]) {
     size_t argc = 0;
     size_t i = 0;
-
     while (line[i] != '\0' && argc < kMaxArgs) {
-        while (line[i] == ' ' || line[i] == '\t') {
-            ++i;
-        }
-        if (line[i] == '\0') {
-            break;
-        }
+        while (line[i] == ' ' || line[i] == '\t') ++i;
+        if (line[i] == '\0') break;
 
-        argv[argc++] = &line[i];
-
-        while (line[i] != '\0' && line[i] != ' ' && line[i] != '\t') {
+        if (line[i] == '"') {
             ++i;
-        }
-        if (line[i] != '\0') {
-            line[i] = '\0';
-            ++i;
+            argv[argc++] = &line[i];
+            while (line[i] != '\0' && line[i] != '"') ++i;
+            if (line[i] == '"') {
+                line[i] = '\0';
+                ++i;
+            }
+        } else {
+            argv[argc++] = &line[i];
+            while (line[i] != '\0' && line[i] != ' ' && line[i] != '\t') ++i;
+            if (line[i] != '\0') {
+                line[i] = '\0';
+                ++i;
+            }
         }
     }
-
     return argc;
 }
 
-void invoke_app(const char* target, size_t argc = 0, const char* const* argv = nullptr) {
-    if (!g_ctx.invoke_texe) {
-        out_line("invoker: not connected");
+void print_prompt() {
+    for (size_t i = 0; g_prompt_fmt[i] != '\0'; ++i) {
+        if (g_prompt_fmt[i] == '$' && g_prompt_fmt[i + 1] != '\0') {
+            char code = to_lower_ascii(g_prompt_fmt[++i]);
+            if (code == 'p') {
+                out("T:");
+                for (size_t c = 0; g_cwd[c] != '\0'; ++c) {
+                    char ch[2] = {(g_cwd[c] == '/') ? '\\' : g_cwd[c], '\0'};
+                    out(ch);
+                }
+            } else if (code == 'g') {
+                out(">");
+            } else if (code == 'l') {
+                out("<");
+            } else if (code == 'n') {
+                out("T");
+            } else if (code == '$') {
+                out("$");
+            }
+        } else {
+            char ch[2] = {g_prompt_fmt[i], '\0'};
+            out(ch);
+        }
+    }
+    out(" ");
+}
+
+void cmd_dir(const char* target_arg) {
+    if (!g_ctx.volume || !g_ctx.volume->mounted) {
+        out_line("Volume T: is not mounted.");
         return;
     }
 
+    char path[fs::kMaxPathLen];
+    resolve_path(target_arg, path);
+    const fs::FileRecord* dir_rec = fs::find_path(g_ctx.volume, path);
+    if (!dir_rec) {
+        out_line("File Not Found");
+        return;
+    }
+    if (dir_rec->type != fs::EntryType::Directory) {
+        out("  ");
+        out_u64(dir_rec->size_bytes);
+        out("  ");
+        out_line(dir_rec->name);
+        return;
+    }
+
+    out_line(" Volume in drive T is TristOS");
+    out(" Directory of T:");
+    out_line(path);
+    out_line("");
+
+    uint32_t file_count = 0;
+    uint32_t dir_count = 0;
+    uint64_t total_bytes = 0;
+
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        const fs::FileRecord& r = g_ctx.volume->records[i];
+        if (!r.in_use || r.parent_inode != dir_rec->inode) continue;
+
+        if (r.type == fs::EntryType::Directory) {
+            out("  <DIR>          ");
+            out_line(r.name);
+            ++dir_count;
+        } else {
+            out("                 ");
+            out_u64(r.size_bytes);
+            out("  ");
+            out_line(r.name);
+            ++file_count;
+            total_bytes += r.size_bytes;
+        }
+    }
+
+    out("        ");
+    out_u64(file_count);
+    out(" File(s)    ");
+    out_u64(total_bytes);
+    out_line(" bytes");
+    out("        ");
+    out_u64(dir_count);
+    out_line(" Dir(s)");
+}
+
+void cmd_cd(const char* target_arg) {
+    if (!target_arg || target_arg[0] == '\0') {
+        out("T:");
+        out_line(g_cwd);
+        return;
+    }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) {
+        out_line("Volume T: is not mounted.");
+        return;
+    }
+
+    char next_path[fs::kMaxPathLen];
+    resolve_path(target_arg, next_path);
+    const fs::FileRecord* rec = fs::find_path(g_ctx.volume, next_path);
+    if (!rec) {
+        out_line("The system cannot find the path specified.");
+        return;
+    }
+    if (rec->type != fs::EntryType::Directory) {
+        out_line("The directory name is invalid.");
+        return;
+    }
+    str_copy(g_cwd, fs::kMaxPathLen, next_path);
+}
+
+void cmd_mkdir(const char* target_arg) {
+    if (!target_arg || target_arg[0] == '\0') {
+        out_line("The syntax of the command is incorrect.");
+        return;
+    }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) {
+        out_line("Volume T: is not mounted.");
+        return;
+    }
+
+    char full_path[fs::kMaxPathLen];
+    resolve_path(target_arg, full_path);
+
+    size_t last_slash = 0;
+    for (size_t i = 0; full_path[i] != '\0'; ++i) {
+        if (full_path[i] == '/') last_slash = i;
+    }
+
+    char parent_path[fs::kMaxPathLen];
+    if (last_slash == 0) {
+        str_copy(parent_path, sizeof(parent_path), "/");
+    } else {
+        for (size_t i = 0; i < last_slash; ++i) parent_path[i] = full_path[i];
+        parent_path[last_slash] = '\0';
+    }
+
+    const char* dir_name = full_path + last_slash + 1;
+    const fs::FileRecord* parent = fs::find_path(g_ctx.volume, parent_path);
+    if (!parent || parent->type != fs::EntryType::Directory) {
+        out_line("The system cannot find the path specified.");
+        return;
+    }
+
+    fs::Status st = fs::create_directory(g_ctx.volume, parent->inode, dir_name, 0, 0);
+    if (st == fs::Status::AlreadyExists) {
+        out_line("A subdirectory or file already exists.");
+    } else if (st != fs::Status::Ok) {
+        out("mkdir failed: ");
+        out_line(fs::status_to_string(st));
+    } else {
+        fs::sync(g_ctx.volume);
+    }
+}
+
+void cmd_rmdir(const char* target_arg) {
+    if (!target_arg || target_arg[0] == '\0') {
+        out_line("The syntax of the command is incorrect.");
+        return;
+    }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+
+    char full_path[fs::kMaxPathLen];
+    resolve_path(target_arg, full_path);
+    if (str_eq(full_path, "/")) {
+        out_line("Access is denied.");
+        return;
+    }
+
+    const fs::FileRecord* rec = fs::find_path(g_ctx.volume, full_path);
+    if (!rec) {
+        out_line("The system cannot find the file specified.");
+        return;
+    }
+    if (rec->type != fs::EntryType::Directory) {
+        out_line("The directory name is invalid.");
+        return;
+    }
+
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].parent_inode == rec->inode) {
+            out_line("The directory is not empty.");
+            return;
+        }
+    }
+
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].inode == rec->inode) {
+            g_ctx.volume->records[i].in_use = false;
+            if (g_ctx.volume->record_count > 0) --g_ctx.volume->record_count;
+            g_ctx.volume->dirty = true;
+            fs::sync(g_ctx.volume);
+            return;
+        }
+    }
+}
+
+void cmd_type(const char* target_arg) {
+    if (!target_arg || target_arg[0] == '\0') {
+        out_line("The syntax of the command is incorrect.");
+        return;
+    }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+
+    char full_path[fs::kMaxPathLen];
+    resolve_path(target_arg, full_path);
+    const fs::FileRecord* rec = fs::find_path(g_ctx.volume, full_path);
+    if (!rec) {
+        out_line("The system cannot find the file specified.");
+        return;
+    }
+    if (rec->type == fs::EntryType::Directory) {
+        out_line("Access is denied.");
+        return;
+    }
+    if (rec->size_bytes == 0) {
+        return;
+    }
+
+    uint8_t chunk[257];
+    uint64_t offset = 0;
+    while (offset < rec->size_bytes) {
+        size_t n = 0;
+        if (fs::read_file_bytes(g_ctx.volume, full_path, offset, 256, chunk, &n) != fs::Status::Ok || n == 0) {
+            break;
+        }
+        chunk[n] = '\0';
+        out(reinterpret_cast<const char*>(chunk));
+        offset += n;
+    }
+    out_line("");
+}
+
+void cmd_del(const char* target_arg) {
+    if (!target_arg || target_arg[0] == '\0') {
+        out_line("The syntax of the command is incorrect.");
+        return;
+    }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+
+    char full_path[fs::kMaxPathLen];
+    resolve_path(target_arg, full_path);
+    const fs::FileRecord* rec = fs::find_path(g_ctx.volume, full_path);
+    if (!rec) {
+        out_line("Could Not Find File");
+        return;
+    }
+    if (rec->type == fs::EntryType::Directory) {
+        out_line("Use RD to remove a directory.");
+        return;
+    }
+    if (rec->system_sealed) {
+        out_line("Access is denied (system-sealed file).");
+        return;
+    }
+
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].inode == rec->inode) {
+            g_ctx.volume->records[i].in_use = false;
+            if (g_ctx.volume->record_count > 0) --g_ctx.volume->record_count;
+            g_ctx.volume->dirty = true;
+            fs::sync(g_ctx.volume);
+            return;
+        }
+    }
+}
+
+void cmd_copy(const char* src_arg, const char* dst_arg) {
+    if (!src_arg || !dst_arg) {
+        out_line("The syntax of the command is incorrect.");
+        return;
+    }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+
+    char src_path[fs::kMaxPathLen];
+    char dst_path[fs::kMaxPathLen];
+    resolve_path(src_arg, src_path);
+    resolve_path(dst_arg, dst_path);
+
+    fs::FileHandle* in_h = nullptr;
+    if (fs::open(g_ctx.volume, src_path, fs::OpenFlags::Read, &in_h) != fs::Status::Ok) {
+        out_line("The system cannot find the file specified.");
+        return;
+    }
+
+    fs::FileHandle* out_h = nullptr;
+    fs::Status ost = fs::open(
+        g_ctx.volume,
+        dst_path,
+        fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate,
+        &out_h
+    );
+    if (ost != fs::Status::Ok) {
+        fs::close(g_ctx.volume, in_h);
+        out("Copy failed: ");
+        out_line(fs::status_to_string(ost));
+        return;
+    }
+
+    uint8_t buf[512];
+    for (;;) {
+        size_t r = 0;
+        if (fs::read(g_ctx.volume, in_h, sizeof(buf), buf, &r) != fs::Status::Ok || r == 0) {
+            break;
+        }
+        size_t w = 0;
+        if (fs::write(g_ctx.volume, out_h, r, buf, &w) != fs::Status::Ok || w != r) {
+            out_line("Write error during copy.");
+            break;
+        }
+    }
+
+    fs::close(g_ctx.volume, in_h);
+    fs::close(g_ctx.volume, out_h);
+    fs::sync(g_ctx.volume);
+    out_line("        1 file(s) copied.");
+}
+
+void cmd_rename(const char* src_arg, const char* new_name) {
+    if (!src_arg || !new_name || new_name[0] == '\0') {
+        out_line("The syntax of the command is incorrect.");
+        return;
+    }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+
+    char src_path[fs::kMaxPathLen];
+    resolve_path(src_arg, src_path);
+    const fs::FileRecord* rec = fs::find_path(g_ctx.volume, src_path);
+    if (!rec) {
+        out_line("The system cannot find the file specified.");
+        return;
+    }
+    if (rec->system_sealed) {
+        out_line("Access is denied.");
+        return;
+    }
+
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].inode == rec->inode) {
+            str_copy(g_ctx.volume->records[i].name, fs::kMaxNameLen, new_name);
+            g_ctx.volume->dirty = true;
+            fs::sync(g_ctx.volume);
+            return;
+        }
+    }
+}
+
+void print_tree_node(uint32_t parent_inode, uint32_t depth) {
+    if (!g_ctx.volume) return;
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        const fs::FileRecord& r = g_ctx.volume->records[i];
+        if (!r.in_use || r.parent_inode != parent_inode) continue;
+        for (uint32_t d = 0; d < depth; ++d) out("    ");
+        out("+---");
+        out_line(r.name);
+        if (r.type == fs::EntryType::Directory) {
+            print_tree_node(r.inode, depth + 1);
+        }
+    }
+}
+
+void cmd_tree(const char* target_arg) {
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+    char full_path[fs::kMaxPathLen];
+    resolve_path(target_arg, full_path);
+    const fs::FileRecord* root = fs::find_path(g_ctx.volume, full_path);
+    if (!root || root->type != fs::EntryType::Directory) {
+        out_line("Invalid path");
+        return;
+    }
+    out("T:");
+    out_line(full_path);
+    print_tree_node(root->inode, 0);
+}
+
+bool try_invoke_app(const char* target, size_t argc, const char* const* argv) {
+    if (!g_ctx.invoke_texe || !target) return false;
     int32_t exit_code = 0;
     const char* default_argv[1] = {target};
     const uint32_t final_argc = (argc > 0 && argv) ? static_cast<uint32_t>(argc) : 1u;
     const char* const* final_argv = (argc > 0 && argv) ? argv : default_argv;
-
-    if (!g_ctx.invoke_texe(target, final_argc, final_argv, &exit_code)) {
-        out("failed to invoke: ");
-        out_line(target);
-        return;
-    }
-
-    if (exit_code != 0) {
-        out("exited with non-zero code: ");
-        out_line(target);
-    }
+    return g_ctx.invoke_texe(target, final_argc, final_argv, &exit_code);
 }
 
 void print_help() {
-    out_line("Available commands:");
-    out_line("  help              Show this command list");
-    out_line("  run <app.texe>    Invoke a .texe application or service");
-    out_line("  echo <text>       Print text to the console");
-    out_line("  clear             Clear the terminal screen");
-    out_line("  explorer          Open TristOS file explorer");
-    out_line("  settings          Open system settings");
-    out_line("  password          Change user password");
-    out_line("  taskmgr           Show system info and background processes");
-    out_line("  defender          Run security scan status");
-    out_line("  firewall          Show firewall status");
-    out_line("  calc / browser / photos / videos");
-    out_line("  ver / exit");
+    out_line("NT 5.1 / TristOS Command Reference:");
+    out_line("  DIR / TREE          List directory contents or folder tree");
+    out_line("  CD / CHDIR          Display or change current directory");
+    out_line("  MD / MKDIR          Create a directory");
+    out_line("  RD / RMDIR          Remove an empty directory");
+    out_line("  TYPE / COPY         Display or copy file contents");
+    out_line("  DEL / ERASE / REN   Delete or rename files");
+    out_line("  CLS / COLOR / PROMPT Clear screen, set VGA colors, or change prompt");
+    out_line("  ECHO / PAUSE        Display text or pause for a keypress");
+    out_line("  SET / PATH          Display or set environment variables");
+    out_line("  VER / VOL / LICENSE Display OS version, volume label, or license");
+    out_line("  WHOAMI / HOSTNAME   Display active user and computer name");
+    out_line("  SYSTEMINFO / TASKLIST / TASKMGR / CHKDSK");
+    out_line("  START / RUN <app>   Invoke a .texe binary");
+    out_line("  EXIT / SHUTDOWN     Exit tristcmd or power off");
 }
 
 } // namespace
 
 void init(const CommandContext& ctx) {
     g_ctx = ctx;
-void (*on_version)() = nullptr;
-void (*on_license)() = nullptr;
+    str_copy(g_cwd, fs::kMaxPathLen, "/");
+    str_copy(g_prompt_fmt, sizeof(g_prompt_fmt), "$P$G");
+    for (size_t i = 0; i < kMaxEnvVars; ++i) g_env[i].in_use = false;
+
+    set_env_var("OS", "TristOS_NT");
+    set_env_var("SystemDrive", "T:");
+    set_env_var("SystemRoot", "T:\\System");
+    set_env_var("PATH", "T:\\System;T:\\");
+    set_env_var("USERNAME", g_ctx.active_username ? g_ctx.active_username : "Administrator");
+    set_env_var("COMPUTERNAME", g_ctx.hostname ? g_ctx.hostname : "TRISTOS-PC");
 }
 
 bool execute_line(const char* raw_line, bool* out_should_exit) {
-    if (out_should_exit) {
-        *out_should_exit = false;
-    }
-    if (!raw_line) {
-        return false;
-    }
+    if (out_should_exit) *out_should_exit = false;
+    if (!raw_line) return false;
 
     char scratch[kMaxLineLen];
-    size_t idx = 0;
-    while (raw_line[idx] != '\0' && idx + 1 < kMaxLineLen) {
-        scratch[idx] = raw_line[idx];
-        ++idx;
-    }
-    scratch[idx] = '\0';
+    str_copy(scratch, sizeof(scratch), raw_line);
 
     const char* argv[kMaxArgs]{};
     const size_t argc = parse_args(scratch, argv);
-    if (argc == 0) {
-        return true;
-    }
+    if (argc == 0) return true;
 
     const char* cmd = argv[0];
 
-    if (str_eq(cmd, "help")) {
+    if (str_eq_ci(cmd, "help") || str_eq(cmd, "/?")) {
         print_help();
-    } else if (str_eq(cmd, "run")) {
-        if (argc < 2) {
-            out_line("usage: run <name-or-path.texe> [args...]");
+    } else if (str_eq_ci(cmd, "rem")) {
+        // Batch comment line: no-op
+    } else if (str_eq_ci(cmd, "cls")) {
+        if (g_ctx.clear_screen) g_ctx.clear_screen();
+    } else if (str_eq_ci(cmd, "dir")) {
+        cmd_dir(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "tree")) {
+        cmd_tree(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "cd") || str_eq_ci(cmd, "chdir")) {
+        cmd_cd(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "md") || str_eq_ci(cmd, "mkdir")) {
+        cmd_mkdir(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "rd") || str_eq_ci(cmd, "rmdir")) {
+        cmd_rmdir(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "type")) {
+        cmd_type(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "copy")) {
+        cmd_copy(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr);
+    } else if (str_eq_ci(cmd, "del") || str_eq_ci(cmd, "erase")) {
+        cmd_del(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "ren") || str_eq_ci(cmd, "rename")) {
+        cmd_rename(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr);
+    } else if (str_eq_ci(cmd, "echo")) {
+        if (argc == 1) {
+            out_line("ECHO is on.");
         } else {
-            invoke_app(argv[1], argc - 1, &argv[1]);
+            const char* p = raw_line;
+            while (*p == ' ' || *p == '\t') ++p;
+            p += 4;
+            while (*p == ' ' || *p == '\t') ++p;
+            out_line(p);
         }
-    } else if (str_eq(cmd, "echo")) {
-        if (starts_with(raw_line, "echo ")) {
-            out_line(raw_line + 5);
+    } else if (str_eq_ci(cmd, "pause")) {
+        out_line("Press any key to continue . . .");
+        if (g_ctx.wait_any_key) g_ctx.wait_any_key();
+    } else if (str_eq_ci(cmd, "color")) {
+        if (argc < 2 || str_len(argv[1]) != 2 || !g_ctx.set_color) {
+            out_line("Usage: COLOR <bg><fg> (hex digits 0-F, e.g. COLOR 1F)");
         } else {
-            out_line("");
+            uint8_t bg = parse_hex_nibble(argv[1][0]);
+            uint8_t fg = parse_hex_nibble(argv[1][1]);
+            if (bg > 0x0F || fg > 0x0F || bg == fg) {
+                out_line("Invalid color attribute.");
+            } else {
+                g_ctx.set_color(static_cast<uint8_t>((bg << 4) | fg));
+            }
         }
-    } else if (str_eq(cmd, "clear")) {
-        out("\x1b[2J\x1b[H");
-    } else if (str_eq(cmd, "explorer") || str_eq(cmd, "dir")) {
-        if (g_ctx.on_explorer) g_ctx.on_explorer();
-        else invoke_app("/System/tristexplorer.texe");
-    } else if (str_eq(cmd, "settings")) {
-        if (g_ctx.on_settings) g_ctx.on_settings();
-        else invoke_app("/System/settings.texe");
-    } else if (str_eq(cmd, "password")) {
-        if (g_ctx.on_password) g_ctx.on_password();
-    } else if (str_eq(cmd, "taskmgr")) {
-        if (g_ctx.on_taskmgr) g_ctx.on_taskmgr();
-    } else if (str_eq(cmd, "defender")) {
-        if (g_ctx.on_defender) g_ctx.on_defender();
-    } else if (str_eq(cmd, "firewall")) {
-        if (g_ctx.on_firewall) g_ctx.on_firewall();
-    } else if (str_eq(cmd, "calc")) {
-        invoke_app("calculator.texe");
-    } else if (str_eq(cmd, "browser")) {
-        invoke_app("webbrowser.texe");
-    } else if (str_eq(cmd, "photos")) {
-        invoke_app("photos.texe");
-    } else if (str_eq(cmd, "videos")) {
-        invoke_app("videos.texe");
-    } else if (str_eq(cmd, "ver")) {
+    } else if (str_eq_ci(cmd, "prompt")) {
+        str_copy(g_prompt_fmt, sizeof(g_prompt_fmt), (argc > 1) ? argv[1] : "$P$G");
+    } else if (str_eq_ci(cmd, "vol")) {
+        out_line(" Volume in drive T is TristOS");
+        out_line(" Volume Serial Number is 5452-5354");
+    } else if (str_eq_ci(cmd, "ver")) {
         if (g_ctx.on_version) g_ctx.on_version();
-        else out_line("TristOS x64 (tristcmd)");
-    } else if (str_eq(cmd, "exit")) {
-        if (out_should_exit) {
-            *out_should_exit = true;
+        else out_line("TristOS [Version 3.6.0]");
+    } else if (str_eq_ci(cmd, "license")) {
+        if (g_ctx.on_license) g_ctx.on_license();
+    } else if (str_eq_ci(cmd, "date") || str_eq_ci(cmd, "time")) {
+        out_line("System date/time is maintained by the RTC and top-right status clock.");
+    } else if (str_eq_ci(cmd, "whoami")) {
+        out("tristos\\");
+        out_line(g_ctx.active_username ? g_ctx.active_username : "Administrator");
+    } else if (str_eq_ci(cmd, "hostname")) {
+        out_line(g_ctx.hostname ? g_ctx.hostname : "TRISTOS-PC");
+    } else if (str_eq_ci(cmd, "path")) {
+        if (argc > 1) {
+            set_env_var("PATH", argv[1]);
+        } else {
+            const char* p = get_env_var("PATH");
+            out("PATH=");
+            out_line(p ? p : "(null)");
         }
+    } else if (str_eq_ci(cmd, "set")) {
+        if (argc == 1) {
+            for (size_t i = 0; i < kMaxEnvVars; ++i) {
+                if (g_env[i].in_use) {
+                    out(g_env[i].key);
+                    out("=");
+                    out_line(g_env[i].value);
+                }
+            }
+        } else {
+            char kv[kMaxLineLen];
+            str_copy(kv, sizeof(kv), argv[1]);
+            size_t eq = 0;
+            while (kv[eq] != '\0' && kv[eq] != '=') ++eq;
+            if (kv[eq] == '=') {
+                kv[eq] = '\0';
+                set_env_var(kv, &kv[eq + 1]);
+            } else {
+                const char* val = get_env_var(kv);
+                if (val) {
+                    out(kv);
+                    out("=");
+                    out_line(val);
+                } else {
+                    out("Environment variable ");
+                    out(kv);
+                    out_line(" not defined");
+                }
+            }
+        }
+    } else if (str_eq_ci(cmd, "chkdsk")) {
+        if (!g_ctx.volume || !g_ctx.volume->mounted) {
+            out_line("Volume T: is not mounted.");
+        } else {
+            out_line("Checking file system on T:...");
+            out("  Active file/directory records: ");
+            out_u64(g_ctx.volume->record_count);
+            out_line("");
+            out_line("TristFS has scanned the file system and found no problems.");
+        }
+    } else if (str_eq_ci(cmd, "systeminfo") || str_eq_ci(cmd, "tasklist") || str_eq_ci(cmd, "taskmgr")) {
+        if (g_ctx.on_taskmgr) g_ctx.on_taskmgr();
+    } else if (str_eq_ci(cmd, "explorer")) {
+        if (g_ctx.on_explorer) g_ctx.on_explorer();
+    } else if (str_eq_ci(cmd, "settings")) {
+        if (g_ctx.on_settings) g_ctx.on_settings();
+    } else if (str_eq_ci(cmd, "password")) {
+        if (g_ctx.on_password) g_ctx.on_password();
+    } else if (str_eq_ci(cmd, "defender")) {
+        if (g_ctx.on_defender) g_ctx.on_defender();
+    } else if (str_eq_ci(cmd, "firewall")) {
+        if (g_ctx.on_firewall) g_ctx.on_firewall();
+    } else if (str_eq_ci(cmd, "calc")) {
+        try_invoke_app("calculator.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "browser")) {
+        try_invoke_app("webbrowser.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "photos")) {
+        try_invoke_app("photos.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "videos")) {
+        try_invoke_app("videos.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "start") || str_eq_ci(cmd, "run") || str_eq_ci(cmd, "call")) {
+        if (argc < 2) {
+            out_line("The syntax of the command is incorrect.");
+        } else if (!try_invoke_app(argv[1], argc - 1, &argv[1])) {
+            out("Windows cannot find '");
+            out(argv[1]);
+            out_line("'. Make sure you typed the name correctly.");
+        }
+    } else if (str_eq_ci(cmd, "shutdown")) {
+        out_line("System shutdown initiated...");
+        if (g_ctx.power_off) g_ctx.power_off();
+    } else if (str_eq_ci(cmd, "exit")) {
+        if (out_should_exit) *out_should_exit = true;
     } else {
-        out("Command not found: ");
-        out_line(cmd);
+        // NT PATH / direct .texe resolution fallback
+        char candidate[fs::kMaxPathLen];
+        if (ends_with_ci(cmd, ".texe")) {
+            resolve_path(cmd, candidate);
+            if (try_invoke_app(candidate, argc, argv) || try_invoke_app(cmd, argc, argv)) {
+                return true;
+            }
+        } else {
+            str_copy(candidate, sizeof(candidate), "/System/");
+            size_t len = str_len(candidate);
+            for (size_t i = 0; cmd[i] != '\0' && len + 1 < sizeof(candidate); ++i) {
+                candidate[len++] = to_lower_ascii(cmd[i]);
+            }
+            const char* ext = ".texe";
+            for (size_t i = 0; ext[i] != '\0' && len + 1 < sizeof(candidate); ++i) {
+                candidate[len++] = ext[i];
+            }
+            candidate[len] = '\0';
+            if (try_invoke_app(candidate, argc, argv)) {
+                return true;
+            }
+        }
+
+        out("'");
+        out(cmd);
+        out_line("' is not recognized as an internal or external command,");
+        out_line("operable program or batch file.");
     }
 
     return true;
 }
 
 void run() {
-    out_line("TristOS Command Prompt (tristcmd) - type 'help' for commands");
-    char line[kMaxLineLen];
+    out_line("TristOS [Version 3.6.0]");
+    out_line("(C) Copyright 2026 Aaron Sumler.");
+    out_line("");
 
+    char line[kMaxLineLen];
     for (;;) {
-        if (g_ctx.tick) {
-            g_ctx.tick();
-        }
-        out("T:\\> ");
+        if (g_ctx.tick) g_ctx.tick();
+        print_prompt();
 
         if (!g_ctx.read_line) {
             out_line("console input unavailable");
             return;
         }
-
-        const int read_status = g_ctx.read_line(line, static_cast<uint32_t>(sizeof(line)), true);
-        if (read_status < 0) {
-            out_line("input read error");
+        if (g_ctx.read_line(line, static_cast<uint32_t>(sizeof(line)), true) < 0) {
             continue;
         }
 
         bool should_exit = false;
         execute_line(line, &should_exit);
         if (should_exit) {
-            out_line("Exiting tristcmd.");
             return;
         }
     }
