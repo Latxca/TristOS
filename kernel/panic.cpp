@@ -1,6 +1,6 @@
 #include "panic.hpp"
 
-namespace tristos::panic {
+namespace trist::panic {
 
 namespace {
 
