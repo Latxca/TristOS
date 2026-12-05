@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "fs.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -90,9 +91,15 @@ struct SecureBootStatus {
     bool setup_mode = false;
 };
 
+struct FsSignatureVerifyContext {
+    fs::Volume* volume = nullptr;
+    const char* file_path = nullptr;
+};
+
 using ImageVerifyFn = bool (*)(const uint8_t* image_bytes, size_t image_size, void* user_ctx);
 
 SecureBootStatus query_secure_boot(SystemTable* system_table);
+bool verify_fs_image_signature(const uint8_t* image_bytes, size_t image_size, void* user_ctx);
 bool enforce_image_policy(const SecureBootStatus& sb,
                           const uint8_t* image_bytes,
                           size_t image_size,
