@@ -9,7 +9,7 @@
 namespace Trist::version {
 
 inline constexpr uint16_t kMajor = 3;
-inline constexpr uint16_t kMinor = 6;
+inline constexpr uint16_t kMinor = 8;
 inline constexpr uint16_t kPatch = 0;
 
 inline constexpr const char* kVersion = "3.8 x64";
