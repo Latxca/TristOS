@@ -1,7 +1,7 @@
 #include "cursor.hpp"
 #include "fs.hpp"
 
-namespace tristos::cursor {
+namespace trist::cursor {
 namespace {
 
 inline constexpr size_t kMaxCursorFileBytes = 1024 * 1024; // 1 MiB cap for freestanding buffers
@@ -191,4 +191,4 @@ const char* status_to_string(Status status) {
     }
 }
 
-} // namespace tristos::cursor
+} // namespace trist::cursor
