@@ -18,7 +18,7 @@ MKFS_VFAT ?= mkfs.vfat
 MMD ?= mmd
 MCOPY ?= mcopy
 
-CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel
+CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel -Iboot/efi
 EFI_CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel -Iboot/efi
 EFI_LDFLAGS := -nostdlib -Wl,--subsystem,10 -e efi_main
 LDFLAGS := -nostdlib -T kernel/linker.ld
@@ -71,7 +71,7 @@ $(BUILD)/%.o: kernel/%.cpp | $(BUILD)
 $(BUILD)/%.o: kernel/%.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/efi/efi_main.o: boot/efi/efi_main.cpp kernel/uefi.hpp | $(BUILD)
+$(BUILD)/efi/efi_main.o: boot/efi/efi_main.cpp kernel/uefi.hpp boot/efi/uefi_boot.hpp | $(BUILD)
 	$(EFI_CXX) $(EFI_CXXFLAGS) -c $< -o $@
 
 $(BUILD)/efi/uefi.o: kernel/uefi.cpp kernel/uefi.hpp | $(BUILD)
