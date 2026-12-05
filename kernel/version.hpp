@@ -1,8 +1,38 @@
+// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
+// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+// See LICENSE in the repository root or Trist::version::license_text() for full terms.
+
 #pragma once
 
-namespace trist::version {
-constexpr const char* kProduct = "TristOS";
-constexpr const char* kVersion = "3.7";
-constexpr const char* kCopyright = "Copyright Aaron Sumler 2026";
-constexpr const char* kLicense = "TristOS Proprietary Source-Available License";
-}
+#include <cstdint>
+
+namespace Trist::version {
+
+inline constexpr uint16_t kMajor = 3;
+inline constexpr uint16_t kMinor = 6;
+inline constexpr uint16_t kPatch = 0;
+
+inline constexpr const char* kVersion = "3.6 x64";
+inline constexpr const char* kProductName = "TristOS";
+inline constexpr const char* kCodename = "Main-Edition";
+inline constexpr const char* kArchitecture = "x86_64";
+inline constexpr const char* kLicenseShort = "TristOS Proprietary Source-Available License";
+inline constexpr const char* kCopyright = "Copyright (c) 2026 Aaron Sumler. All Rights Reserved.";
+
+struct BuildInfo {
+    uint16_t major;
+    uint16_t minor;
+    uint16_t patch;
+    const char* version;
+    const char* product_name;
+    const char* codename;
+    const char* architecture;
+    const char* license_short;
+    const char* copyright;
+};
+
+const BuildInfo& info();
+const char* full_string();
+const char* license_text();
+
+} // namespace Trist::version
