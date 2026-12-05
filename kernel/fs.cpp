@@ -1,6 +1,6 @@
 #include "fs.hpp"
 
-namespace tristos::fs {
+namespace trist::fs {
 
 namespace {
 
@@ -795,4 +795,4 @@ const char* status_to_string(Status status) {
     }
 }
 
-} // namespace tristos::fs
+} // namespace trist::fs
