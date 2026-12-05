@@ -10,18 +10,18 @@ start:
     mov ds, ax
     mov es, ax
     mov ss, ax
-    mov sp, 0x7c00
+    mov sp, 0x7000
     sti
+
     mov [boot_drive], dl
     mov ah, 0x02
     int 0x16
     mov byte [0x7bff], 0
-    xor ah, ah
     test al, 0x03
     jz .normal_boot
     mov byte [0x7bff], 1
-    .normal_boot:
 
+.normal_boot:
     mov si, loading_message
     call print
 
@@ -56,6 +56,7 @@ loading_message db 'TristOS bootloader: loading recovery manager...', 13, 10, 0
 error_message db 'Disk read failed.', 13, 10, 0
 boot_drive db 0
 
+align 8
 stage2_packet:
     db 0x10, 0
     dw STAGE2_SECTORS
