@@ -247,6 +247,12 @@ void lock_screen() {
     console_write_line("Console input authentication is not enabled in this build.");
 }
 
+void bridge_license() {
+    console_write_line(version::kLicenseShort);
+    console_write_line(version::kCopyright);
+    console_write_line(version::license_text());
+}
+
 void explorer() {
     console_write_line("tristexplorer.texe: TristOS file explorer");
     console_write_line("  T:/System/locksystem.texe   [system app]");
