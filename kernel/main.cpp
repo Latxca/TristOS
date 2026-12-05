@@ -2,6 +2,8 @@
 #include "crypto.hpp"
 #include "fs.hpp"
 #include "storage.hpp"
+#include "invoker.hpp"
+#include "shell.hpp"
 #include "net.hpp"
 #include "clock.hpp"
 #include "users.hpp"
@@ -14,7 +16,7 @@
 #include "services.hpp"
 #include "version.hpp"
 
-namespace trist {
+namespace Trist {
 
 static volatile uint16_t* const video = reinterpret_cast<volatile uint16_t*>(0xb8000);
 static uint32_t cursor;
@@ -23,7 +25,11 @@ static bool alt_down;
 
 static uint8_t g_ramdisk_backing[64 * 1024] __attribute__((aligned(4096)));
 static uint8_t g_ro_disk_backing[4096] __attribute__((aligned(4096)));
-static storage::BlockDevice* g_boot_block_dev = nullptr;
+static tristos::storage::BlockDevice* g_boot_block_dev = nullptr;
+static fs::Volume g_volume;
+
+static constexpr size_t kMaxTexeImageBytes = 32 * 1024;
+static uint8_t g_texe_load_buf[kMaxTexeImageBytes];
 
 static void security_menu();
 void lock_screen();
@@ -46,7 +52,14 @@ void console_write(const char* text) {
     if (!text) return;
     while (*text != 0 && cursor < 80 * 25) {
         if (*text == '\n') cursor = ((cursor / 80) + 1) * 80;
-        else video[cursor++] = static_cast<uint16_t>(0x0700 | static_cast<uint8_t>(*text));
+        else if (*text == '\b') {
+            if (cursor > 0) {
+                --cursor;
+                video[cursor] = 0x0720;
+            }
+        } else {
+            video[cursor++] = static_cast<uint16_t>(0x0700 | static_cast<uint8_t>(*text));
+        }
         ++text;
     }
 }
@@ -77,7 +90,7 @@ static bool bytes_equal(const void* a, const void* b, uint32_t len) {
 }
 
 static void storage_selftest() {
-    using namespace storage;
+    using namespace tristos::storage;
 
     Status st = init();
     if (st != Status::Ok) {
@@ -176,7 +189,8 @@ static char key_for_scan(uint8_t scan, bool shift) {
     return 0;
 }
 
-void console_read_line(char* buffer, uint32_t capacity, bool echo = true) {
+int console_read_line(char* buffer, uint32_t capacity, bool echo = true) {
+    if (!buffer || capacity == 0) return -1;
     uint32_t length = 0;
     bool shift = false;
     for (;;) {
@@ -194,12 +208,12 @@ void console_read_line(char* buffer, uint32_t capacity, bool echo = true) {
         if (scan == 0x1c) {
             buffer[length] = 0;
             console_write_line("");
-            return;
+            return 0;
         }
         if (scan == 0x0e) {
             if (length != 0) {
                 --length;
-                if (echo) console_write("\b \b");
+                if (echo) console_write("\b");
             }
             continue;
         }
@@ -210,11 +224,6 @@ void console_read_line(char* buffer, uint32_t capacity, bool echo = true) {
             if (echo) console_write(output);
         }
     }
-}
-
-static bool command_is(const char* left, const char* right) {
-    while (*left != 0 && *left == *right) { ++left; ++right; }
-    return *left == *right;
 }
 
 static void security_menu() {
@@ -256,52 +265,131 @@ static hardware::SystemInfo system_info;
 static processes::Table process_table;
 static services::SecurityState service_state;
 
-void command_prompt() {
-    console_write_line("Command Prompt (tristcmd) - type help for commands");
-    char command[64];
-    for (;;) {
-        console_write("T:\\> ");
-        console_read_line(command, sizeof(command));
-        if (command_is(command, "help")) {
-            console_write_line("help  dir  explorer  settings  password  devices  taskmgr  defender  firewall  wifi  bluetooth  browser  calc  photos  videos  time  ver  exit");
-        } else if (command_is(command, "dir") || command_is(command, "explorer")) {
-            explorer();
-        } else if (command_is(command, "settings")) {
-            settings_app();
-        } else if (command_is(command, "password")) {
-            change_password();
-        } else if (command_is(command, "devices")) {
-            console_write_line("Use Settings > Devices when hardware drivers are available.");
-        } else if (command_is(command, "taskmgr")) {
-            hardware::task_manager(&system_info);
-            processes::show_background(&process_table);
-        } else if (command_is(command, "defender")) {
-            services::defender_scan(&service_state);
-        } else if (command_is(command, "firewall")) {
-            services::firewall_status(&service_state);
-        } else if (command_is(command, "wifi")) {
-            console_write_line("Saved Wi-Fi profiles are managed by wifid.texe.");
-        } else if (command_is(command, "bluetooth")) {
-            console_write_line("Remembered Bluetooth devices are managed by bluetoothd.texe.");
-        } else if (command_is(command, "browser")) {
-            media::browser();
-        } else if (command_is(command, "calc")) {
-            media::calculator();
-        } else if (command_is(command, "photos")) {
-            media::photos();
-        } else if (command_is(command, "videos")) {
-            media::videos();
-        } else if (command_is(command, "time")) {
-            console_write_line("The system clock is shown in the top-right corner.");
-        } else if (command_is(command, "ver")) {
-            console_write_line("TristOS 3.6 x64");
-        } else if (command_is(command, "exit")) {
-            return;
-        } else if (command[0] != 0) {
-            console_write_line("Command not found.");
-        }
+namespace {
+
+bool load_texe_from_fs(const char* path_or_name,
+                       const uint8_t** out_bytes,
+                       size_t* out_size,
+                       void* context) {
+    if (!path_or_name || !out_bytes || !out_size || !context) return false;
+    auto* vol = static_cast<fs::Volume*>(context);
+    if (!vol->mounted) return false;
+
+    const fs::FileRecord* rec = fs::find_path(vol, path_or_name);
+    if (!rec || !rec->in_use || rec->size_bytes == 0 || rec->size_bytes > kMaxTexeImageBytes) {
+        return false;
     }
+
+    size_t bytes_read = 0;
+    fs::Status st = fs::read_file_bytes(
+        vol, path_or_name, 0, static_cast<size_t>(rec->size_bytes), g_texe_load_buf, &bytes_read
+    );
+    if (st != fs::Status::Ok || bytes_read != static_cast<size_t>(rec->size_bytes)) {
+        return false;
+    }
+
+    *out_bytes = g_texe_load_buf;
+    *out_size = bytes_read;
+    return true;
 }
+
+int32_t texe_calc_entry(const invoker::InvokeArgs* args) {
+    (void)args;
+    media::calculator();
+    return 0;
+}
+
+int32_t texe_browser_entry(const invoker::InvokeArgs* args) {
+    (void)args;
+    media::browser();
+    return 0;
+}
+
+int32_t texe_photos_entry(const invoker::InvokeArgs* args) {
+    (void)args;
+    media::photos();
+    return 0;
+}
+
+int32_t texe_videos_entry(const invoker::InvokeArgs* args) {
+    (void)args;
+    media::videos();
+    return 0;
+}
+
+int32_t texe_explorer_entry(const invoker::InvokeArgs* args) {
+    (void)args;
+    explorer();
+    return 0;
+}
+
+bool bridge_invoke_texe(const char* target,
+                       uint32_t argc,
+                       const char* const* argv,
+                       int32_t* out_exit_code) {
+    invoker::InvokeArgs args{};
+    args.argc = (argc > invoker::kMaxArgCount)
+                    ? static_cast<uint32_t>(invoker::kMaxArgCount)
+                    : argc;
+    for (uint32_t i = 0; i < args.argc; ++i) {
+        args.argv[i] = argv ? argv[i] : nullptr;
+    }
+
+    invoker::InvokeResult res = invoker::invoke(target, &args);
+    if (out_exit_code) {
+        *out_exit_code = res.exit_code;
+    }
+    return res.handled && res.status == invoker::Status::Ok;
+}
+
+void bridge_tick() {
+    clock::update_screen();
+    taskbar_render();
+}
+
+void bridge_taskmgr() {
+    hardware::task_manager(&system_info);
+    processes::show_background(&process_table);
+}
+
+void bridge_defender() {
+    services::defender_scan(&service_state);
+}
+
+void bridge_firewall() {
+    services::firewall_status(&service_state);
+}
+
+void bridge_version() {
+    console_write("TristOS ");
+    console_write_line(version::kVersion);
+}
+
+void setup_shell_and_invoker() {
+    invoker::init(load_texe_from_fs, &g_volume);
+    invoker::register_texe("calculator.texe", texe_calc_entry);
+    invoker::register_texe("webbrowser.texe", texe_browser_entry);
+    invoker::register_texe("photos.texe", texe_photos_entry);
+    invoker::register_texe("videos.texe", texe_videos_entry);
+    invoker::register_texe("/System/tristexplorer.texe", texe_explorer_entry);
+
+    shell::CommandContext ctx{};
+    ctx.write = console_write;
+    ctx.write_line = console_write_line;
+    ctx.read_line = console_read_line;
+    ctx.tick = bridge_tick;
+    ctx.invoke_texe = bridge_invoke_texe;
+    ctx.on_explorer = explorer;
+    ctx.on_settings = settings_app;
+    ctx.on_password = change_password;
+    ctx.on_taskmgr = bridge_taskmgr;
+    ctx.on_defender = bridge_defender;
+    ctx.on_firewall = bridge_firewall;
+    ctx.on_version = bridge_version;
+    shell::init(ctx);
+}
+
+} // namespace
 
 extern "C" void _start() __attribute__((section(".text._start"), noreturn));
 extern "C" void _start() {
@@ -315,35 +403,34 @@ extern "C" void _start() {
 
     storage_selftest();
 
-    static fs::Volume volume;
-    fs::format(&volume, g_boot_block_dev);
-    fs::create_directory(&volume, fs::kRootInode, "System", 0, users::kGroupAdmins);
-    fs::create_directory(&volume, fs::kRootInode, "Users", 0, users::kGroupAdmins);
+    fs::format(&g_volume, g_boot_block_dev);
+    fs::create_directory(&g_volume, fs::kRootInode, "System", 0, users::kGroupAdmins);
+    fs::create_directory(&g_volume, fs::kRootInode, "Users", 0, users::kGroupAdmins);
 
-    const fs::FileRecord* system_directory = fs::find(&volume, "System");
-    const fs::FileRecord* users_directory = fs::find(&volume, "Users");
+    const fs::FileRecord* system_directory = fs::find(&g_volume, "System");
+    const fs::FileRecord* users_directory = fs::find(&g_volume, "Users");
     if (system_directory != nullptr) {
-        fs::create_owned(&volume, system_directory->inode, "locksystem.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "tristexplorer.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "netd.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "userinit.texe", 1, true, true, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "settings.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "systemui.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "defender.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "texteditor.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "pdfviewer.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&volume, system_directory->inode, "office.texe", 1, false, true, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "locksystem.texe", 1, false, true, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "tristexplorer.texe", 1, false, false, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "netd.texe", 1, false, false, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "userinit.texe", 1, true, true, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "settings.texe", 1, false, true, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "systemui.texe", 1, false, true, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "defender.texe", 1, false, true, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "texteditor.texe", 1, false, false, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "pdfviewer.texe", 1, false, false, 0, users::kGroupAdmins);
+        fs::create_owned(&g_volume, system_directory->inode, "office.texe", 1, false, true, 0, users::kGroupAdmins);
     }
     if (users_directory != nullptr) {
-        fs::create_owned(&volume, users_directory->inode, "Public", 0, true, false, 0, users::kGroupUsers);
+        fs::create_owned(&g_volume, users_directory->inode, "Public", 0, true, false, 0, users::kGroupUsers);
     }
-    fs::create(&volume, "webbrowser.texe", 1, false);
-    fs::create(&volume, "calculator.texe", 1, false);
-    fs::create(&volume, "photos.texe", 1, false);
-    fs::create(&volume, "videos.texe", 1, false);
+    fs::create(&g_volume, "webbrowser.texe", 1, false);
+    fs::create(&g_volume, "calculator.texe", 1, false);
+    fs::create(&g_volume, "photos.texe", 1, false);
+    fs::create(&g_volume, "videos.texe", 1, false);
 
-    const fs::FileRecord* signed_system = fs::find_path(&volume, "/System/locksystem.texe");
-    if (signed_system != nullptr && fs::verify_signature(&volume, signed_system)) {
+    const fs::FileRecord* signed_system = fs::find_path(&g_volume, "/System/locksystem.texe");
+    if (signed_system != nullptr && fs::verify_signature(&g_volume, signed_system)) {
         console_write_line("securityd: system signature verified");
     } else {
         console_write_line("securityd: system signature failure");
@@ -385,77 +472,30 @@ extern "C" void _start() {
     set_active_user(active_user);
 
     if (users_directory != nullptr) {
-        fs::create_owned(&volume, users_directory->inode, active_user->name, 0, true, false, 1, users::kGroupAdmins);
-        const fs::FileRecord* home = fs::find_child(&volume, users_directory->inode, active_user->name);
+        fs::create_owned(&g_volume, users_directory->inode, active_user->name, 0, true, false, 1, users::kGroupAdmins);
+        const fs::FileRecord* home = fs::find_child(&g_volume, users_directory->inode, active_user->name);
         if (home != nullptr) {
-            fs::create_app_data(&volume, home->inode, "tristexplorer.texe", 1, users::kGroupAdmins);
-            fs::create_app_data(&volume, home->inode, "settings.texe", 1, users::kGroupAdmins);
-            fs::create_app_data(&volume, home->inode, "webbrowser.texe", 1, users::kGroupAdmins);
+            fs::create_app_data(&g_volume, home->inode, "tristexplorer.texe", 1, users::kGroupAdmins);
+            fs::create_app_data(&g_volume, home->inode, "settings.texe", 1, users::kGroupAdmins);
+            fs::create_app_data(&g_volume, home->inode, "webbrowser.texe", 1, users::kGroupAdmins);
         }
     }
 
-    fs::sync(&volume);
+    fs::sync(&g_volume);
 
     users::show_accounts(&user_database);
     users::show_groups();
 
+    setup_shell_and_invoker();
+
     lock_screen();
     explorer();
-    command_prompt();
+    shell::run();
+
     for (;;) {
         clock::update_screen();
         for (uint32_t delay = 0; delay < 1000000; ++delay) asm volatile("pause");
     }
 }
-#include "fs.hpp"
-#include "invoker.hpp"
 
-namespace {
-
-// Static staging buffer for loading a .texe image from Trist::fs without heap allocation.
-// Adjust size if your .texe payloads grow larger.
-constexpr size_t kMaxTexeImageBytes = 32 * 1024;
-uint8_t g_texe_load_buf[kMaxTexeImageBytes];
-
-bool load_texe_from_fs(const char* path_or_name,
-                       const uint8_t** out_bytes,
-                       size_t* out_size,
-                       void* context) {
-    if (!path_or_name || !out_bytes || !out_size || !context) {
-        return false;
-    }
-
-    auto* vol = static_cast<Trist::fs::Volume*>(context);
-    if (!vol || !vol->mounted) {
-        return false;
-    }
-
-    const Trist::fs::FileRecord* rec = Trist::fs::find_path(vol, path_or_name);
-    if (!rec || !rec->in_use) {
-        return false;
-    }
-    if (rec->size_bytes == 0 || rec->size_bytes > kMaxTexeImageBytes) {
-        return false;
-    }
-
-    size_t bytes_read = 0;
-    Trist::fs::Status st = Trist::fs::read_file_bytes(
-        vol,
-        path_or_name,
-        0,
-        static_cast<size_t>(rec->size_bytes),
-        g_texe_load_buf,
-        &bytes_read
-    );
-    if (st != Trist::fs::Status::Ok || bytes_read != static_cast<size_t>(rec->size_bytes)) {
-        return false;
-    }
-
-    *out_bytes = g_texe_load_buf;
-    *out_size = bytes_read;
-    return true;
-}
-
-} // namespace
-
-} // namespace trist
+} // namespace Trist
