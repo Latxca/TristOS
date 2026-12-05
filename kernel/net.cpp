@@ -1,6 +1,6 @@
 #include "net.hpp"
 
-namespace tristos::net {
+namespace trist::net {
 namespace {
 
 inline constexpr uint16_t kArpHtypeEthernet = 1u;
@@ -667,4 +667,4 @@ const char* status_to_string(Status status) {
     }
 }
 
-} // namespace tristos::net
+} // namespace trist::net
