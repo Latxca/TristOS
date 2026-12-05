@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace tristos::api {
+namespace trist::api {
 
 struct DateTime {
     uint16_t year;
