@@ -1,7 +1,7 @@
 #include "api.hpp"
 #include "clock.hpp"
 
-namespace tristos::api {
+namespace trist::api {
 
 namespace {
 
@@ -64,4 +64,4 @@ Status get_uptime_ms(uint64_t& out_ms) {
     );
 }
 
-} // namespace tristos::api
+} // namespace trist::api
