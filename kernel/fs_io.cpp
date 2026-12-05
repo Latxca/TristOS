@@ -1,6 +1,6 @@
 #include "fs_io.hpp"
 
-namespace tristos::fsio {
+namespace trist::fsio {
 
 namespace {
 
@@ -287,4 +287,4 @@ IoStatus stat(const char* path, FileInfo& out_info) {
     return IoStatus::Ok;
 }
 
-} // namespace tristos::fsio
+} // namespace trist::fsio
