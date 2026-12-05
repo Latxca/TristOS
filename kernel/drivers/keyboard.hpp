@@ -1,0 +1,41 @@
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+
+namespace tristos::drivers {
+
+class Keyboard {
+public:
+    void init();
+    bool poll_char(char& out_char);
+    char wait_char();
+
+    bool shift_active() const { return left_shift_ || right_shift_; }
+    bool caps_lock_active() const { return caps_lock_; }
+
+private:
+    static constexpr uint16_t DATA_PORT = 0x60;
+    static constexpr uint16_t STATUS_PORT = 0x64;
+    static constexpr uint8_t STATUS_OUTPUT_FULL = 0x01;
+
+    static constexpr size_t BUFFER_SIZE = 256;
+
+    bool left_shift_ = false;
+    bool right_shift_ = false;
+    bool caps_lock_ = false;
+    bool extended_scancode_ = false;
+
+    char buffer_[BUFFER_SIZE]{};
+    size_t head_ = 0;
+    size_t tail_ = 0;
+
+    void push_char(char c);
+    bool pop_char(char& out_char);
+    void handle_scancode(uint8_t scancode);
+    char translate_set1(uint8_t code, bool shifted) const;
+};
+
+Keyboard& keyboard();
+
+} // namespace tristos::drivers
