@@ -1,6 +1,6 @@
 #include "storage.hpp"
 
-namespace tristos::storage {
+namespace trist::storage {
 namespace {
 
 inline constexpr size_t kMaxBounceBlockSize = 4096;
