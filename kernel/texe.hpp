@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace tristos::texe {
+namespace trist::texe {
 
 inline constexpr uint32_t kTexeMagic = 0x45584554u; // "TEXE" little-endian
 inline constexpr uint16_t kTexeVersion1 = 1u;
@@ -115,4 +115,4 @@ void release_image(LoadedImage* image);
 
 const char* status_to_string(Status status);
 
-} // namespace tristos::texe
+} // namespace trist::texe
