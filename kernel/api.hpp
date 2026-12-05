@@ -40,6 +40,6 @@ int32_t invoke(ApiCall call, uint64_t arg0 = 0, uint64_t arg1 = 0);
 Status get_datetime(DateTime& out);
 Status get_uptime_ms(uint64_t& out_ms);
 
-} // namespace tristos::api
+} // namespace trist::api
 
-} // namespace tristos::api
+} // namespace trist::api
