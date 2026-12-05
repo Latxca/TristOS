@@ -223,9 +223,6 @@ void run() {
         if (should_exit) {
             out_line("Exiting tristcmd.");
             return;
-            
-            void (*on_version)() = nullptr;
-    void (*on_license)() = nullptr;
         }
     }
 }
