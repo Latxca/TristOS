@@ -64,15 +64,15 @@ void free_frame_if_possible(uint64_t phys_addr) {
     }
 }
 
-uint64_t map_flags_to_pte(tristos::proc::MapFlags flags, uint64_t virt_addr) {
+uint64_t map_flags_to_pte(trist::proc::MapFlags flags, uint64_t virt_addr) {
     uint64_t pte = kPtePresent;
 
-    if (tristos::proc::has_map_flag(flags, tristos::proc::MapFlags::Write)) {
+    if (trist::proc::has_map_flag(flags, trist::proc::MapFlags::Write)) {
         pte |= kPteWritable;
     }
 
     const bool user_flag =
-        tristos::proc::has_map_flag(flags, tristos::proc::MapFlags::UserAccessible) &&
+        trist::proc::has_map_flag(flags, trist::proc::MapFlags::UserAccessible) &&
         is_user_address(virt_addr);
     if (user_flag) {
         pte |= kPteUser;
@@ -81,7 +81,7 @@ uint64_t map_flags_to_pte(tristos::proc::MapFlags flags, uint64_t virt_addr) {
     }
 
     // Enforce W^X: non-executable pages get NX; executable pages drop Writable
-    const bool exec = tristos::proc::has_map_flag(flags, tristos::proc::MapFlags::Execute);
+    const bool exec = trist::proc::has_map_flag(flags, trist::proc::MapFlags::Execute);
     if (!exec) {
         pte |= kPteNoExecute;
     } else {
@@ -253,7 +253,7 @@ Status destroy_address_space(uint64_t cr3_phys) {
 Status map_page(uint64_t cr3_phys,
                 uint64_t virt_addr,
                 uint64_t phys_addr,
-                tristos::proc::MapFlags flags) {
+                trist::proc::MapFlags flags) {
     if (!g_initialized) {
         return Status::NotInitialized;
     }
@@ -283,7 +283,7 @@ Status map_range(uint64_t cr3_phys,
                  uint64_t virt_start,
                  uint64_t phys_start,
                  size_t byte_len,
-                 tristos::proc::MapFlags flags) {
+                 trist::proc::MapFlags flags) {
     if (!g_initialized) {
         return Status::NotInitialized;
     }
@@ -364,7 +364,7 @@ Status unmap_range(uint64_t cr3_phys,
     return Status::Ok;
 }
 
-Status protect_page(uint64_t cr3_phys, uint64_t virt_addr, tristos::proc::MapFlags flags) {
+Status protect_page(uint64_t cr3_phys, uint64_t virt_addr, trist::proc::MapFlags flags) {
     if (!g_initialized) {
         return Status::NotInitialized;
     }

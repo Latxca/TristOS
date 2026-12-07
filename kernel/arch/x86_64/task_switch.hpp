@@ -56,17 +56,17 @@ uint64_t kernel_stack_top();
 const TaskStateSegment& tss();
 
 // Switch address space (CR3), update TSS.RSP0, and transfer CPU context from prev to next
-Status switch_process(tristos::proc::ProcessTable* table,
-                      tristos::proc::Pcb* prev,
-                      tristos::proc::Pcb* next);
+Status switch_process(trist::proc::ProcessTable* table,
+                      trist::proc::Pcb* prev,
+                      trist::proc::Pcb* next);
 
 // Launch a Ring 3 process using its prepared CpuContext (CS/SS/RIP/RSP/RFLAGS)
-[[noreturn]] Status launch_user_process(tristos::proc::ProcessTable* table,
-                                        tristos::proc::Pcb* proc);
+[[noreturn]] Status launch_user_process(trist::proc::ProcessTable* table,
+                                        trist::proc::Pcb* proc);
 
 // Low-level assembly helpers (implemented in task_switch_asm.asm or inline/extern linkage)
-extern "C" void context_switch_asm(tristos::proc::CpuContext* prev_ctx,
-                                   const tristos::proc::CpuContext* next_ctx);
+extern "C" void context_switch_asm(trist::proc::CpuContext* prev_ctx,
+                                   const trist::proc::CpuContext* next_ctx);
 
 [[noreturn]] extern "C" void enter_user_mode_iretq(uint64_t user_rip,
                                                    uint64_t user_rsp,

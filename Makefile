@@ -47,6 +47,13 @@ KERNEL_OBJECTS := \
 	$(BUILD)/drivers.o \
 	$(BUILD)/processes.o \
 	$(BUILD)/services.o \
+	$(BUILD)/telephony.o \
+	$(BUILD)/api.o \
+	$(BUILD)/fs_io.o \
+	$(BUILD)/uefi.o \
+	$(BUILD)/panic.o \
+	$(BUILD)/drivers/keyboard.o \
+	$(BUILD)/drivers/e1000.o \
 	$(BUILD)/arch/x86_64/task_switch.o \
 	$(BUILD)/arch/x86_64/task_switch_asm.o
 

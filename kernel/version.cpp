@@ -1,10 +1,10 @@
 // TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
 // Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
-// See LICENSE in the repository root or Trist::version::license_text() for full terms.
+// See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "version.hpp"
 
-namespace Trist::version {
+namespace trist::version {
 
 namespace {
 
@@ -138,4 +138,4 @@ const char* license_text() {
     return kFullLicenseText;
 }
 
-} // namespace Trist::version
+} // namespace trist::version

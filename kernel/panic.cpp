@@ -251,4 +251,4 @@ void check_hardware_health() {
     }
 }
 
-} // namespace tristos::panic
+} // namespace trist::panic

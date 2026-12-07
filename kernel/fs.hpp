@@ -93,15 +93,15 @@ struct Volume {
     uint32_t next_inode;
     uint64_t next_data_offset;
     uint32_t record_count;
-    tristos::storage::BlockDevice* device;
+    trist::storage::BlockDevice* device;
     FileRecord records[kMaxFileRecords];
     FileHandle handles[kMaxOpenHandles];
 };
 
 // Block device binding, formatting, mount & flush lifecycle
-Status bind_device(Volume* vol, tristos::storage::BlockDevice* device);
-Status format(Volume* vol, tristos::storage::BlockDevice* device = nullptr);
-Status mount(Volume* vol, tristos::storage::BlockDevice* device = nullptr);
+Status bind_device(Volume* vol, trist::storage::BlockDevice* device);
+Status format(Volume* vol, trist::storage::BlockDevice* device = nullptr);
+Status mount(Volume* vol, trist::storage::BlockDevice* device = nullptr);
 Status sync(Volume* vol);
 Status unmount(Volume* vol);
 

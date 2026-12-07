@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace Trist {
+namespace trist {
 
 struct SystemSettings {
     uint8_t vga_attr = 0x07;          // Default light gray on black
@@ -23,4 +23,4 @@ void settings_init();
 void settings_show_summary();
 void settings_app();
 
-} // namespace Trist
+} // namespace trist

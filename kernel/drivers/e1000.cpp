@@ -85,7 +85,7 @@ static_assert(sizeof(TxDescriptor) == 16, "e1000 TX descriptor must be 16 bytes"
 struct DriverState {
     volatile uint8_t* mmio;
     uint64_t hhdm_offset;
-    tristos::net::MacAddress mac;
+    trist::net::MacAddress mac;
     bool link_up;
     bool initialized;
     size_t rx_idx;
@@ -149,7 +149,7 @@ uint16_t read_eeprom_word(uint8_t addr) {
     return 0u;
 }
 
-bool read_mac_from_ral_rah(tristos::net::MacAddress* out_mac) {
+bool read_mac_from_ral_rah(trist::net::MacAddress* out_mac) {
     const uint32_t ral = mmio_read32(kRegRal0);
     const uint32_t rah = mmio_read32(kRegRah0);
 
@@ -160,7 +160,7 @@ bool read_mac_from_ral_rah(tristos::net::MacAddress* out_mac) {
     out_mac->bytes[4] = static_cast<uint8_t>(rah & 0xFFu);
     out_mac->bytes[5] = static_cast<uint8_t>((rah >> 8) & 0xFFu);
 
-    for (size_t i = 0; i < tristos::net::kMacAddrLen; ++i) {
+    for (size_t i = 0; i < trist::net::kMacAddrLen; ++i) {
         if (out_mac->bytes[i] != 0u) {
             return true;
         }
@@ -169,7 +169,7 @@ bool read_mac_from_ral_rah(tristos::net::MacAddress* out_mac) {
 }
 
 void load_mac_address() {
-    tristos::net::MacAddress mac{};
+    trist::net::MacAddress mac{};
     if (!read_mac_from_ral_rah(&mac)) {
         const uint16_t w0 = read_eeprom_word(0u);
         const uint16_t w1 = read_eeprom_word(1u);
@@ -291,13 +291,13 @@ Status init(const Config& config) {
     g_state.initialized = true;
 
     if (config.auto_init_net) {
-        tristos::net::NetConfig net_cfg{};
+        trist::net::NetConfig net_cfg{};
         net_cfg.mac = g_state.mac;
         net_cfg.ip = config.ip;
         net_cfg.netmask = config.netmask;
         net_cfg.gateway = config.gateway;
         net_cfg.link_up = g_state.link_up;
-        (void)tristos::net::init(net_cfg, driver_ops());
+        (void)trist::net::init(net_cfg, driver_ops());
     }
 
     return Status::Ok;
@@ -314,12 +314,12 @@ void poll_link_status() {
     }
     const bool up = (mmio_read32(kRegStatus) & kStatusLu) != 0u;
     g_state.link_up = up;
-    if (tristos::net::is_initialized()) {
-        tristos::net::set_link_up(up);
+    if (trist::net::is_initialized()) {
+        trist::net::set_link_up(up);
     }
 }
 
-tristos::net::MacAddress mac_address() {
+trist::net::MacAddress mac_address() {
     return g_state.mac;
 }
 
@@ -327,8 +327,8 @@ bool link_up() {
     return g_state.link_up;
 }
 
-tristos::net::DriverOps driver_ops() {
-    tristos::net::DriverOps ops{};
+trist::net::DriverOps driver_ops() {
+    trist::net::DriverOps ops{};
     ops.ctx = &g_state;
     ops.transmit = transmit_frame;
     ops.poll_receive = poll_receive_frame;

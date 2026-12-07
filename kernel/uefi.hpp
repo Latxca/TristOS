@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace Trist::uefi {
+namespace trist::uefi {
 
 inline constexpr uint64_t kEfiSuccess = 0;
 inline constexpr uint32_t kEfiVarNonVolatile = 0x00000001u;
@@ -107,4 +107,4 @@ bool enforce_image_policy(const SecureBootStatus& sb,
                           void* user_ctx,
                           bool allow_unsigned_when_sb_off = true);
 
-} // namespace Trist::uefi
+} // namespace trist::uefi

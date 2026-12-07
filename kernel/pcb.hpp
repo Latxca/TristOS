@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace tristos::proc {
+namespace trist::proc {
 
 inline constexpr uint32_t kInvalidPid = 0;
 inline constexpr size_t kMaxProcesses = 32;
@@ -121,15 +121,19 @@ private:
     uint32_t next_pid_ = 1;
 };
 
-} // namespace tristos::proc
+} // namespace trist::proc
 
-namespace tristos::texe {
+namespace trist::texe {
 struct LoadedImage;
 }
 
+namespace trist::proc {
+
 Pcb* create_process_from_texe(ProcessTable* table,
-                              const tristos::texe::LoadedImage& image,
+                              const trist::texe::LoadedImage& image,
                               uint32_t ppid,
                               uint32_t uid,
                               uint32_t gid,
                               uint64_t cr3_phys = 0);
+
+                              } // namespace trist::proc

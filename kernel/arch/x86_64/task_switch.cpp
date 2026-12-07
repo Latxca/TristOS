@@ -23,7 +23,7 @@ void write_tss_rsp0(uint64_t rsp0) {
     asm volatile("" : : "r"(&g_tss.rsp0) : "memory");
 }
 
-bool is_ring3_context(const tristos::proc::CpuContext& ctx) {
+bool is_ring3_context(const trist::proc::CpuContext& ctx) {
     return ((ctx.cs & 0x3ULL) == 3ULL) || ((ctx.ss & 0x3ULL) == 3ULL);
 }
 
@@ -64,38 +64,38 @@ const TaskStateSegment& tss() {
     return g_tss;
 }
 
-Status switch_process(tristos::proc::ProcessTable* table,
-                      tristos::proc::Pcb* prev,
-                      tristos::proc::Pcb* next) {
+Status switch_process(trist::proc::ProcessTable* table,
+                      trist::proc::Pcb* prev,
+                      trist::proc::Pcb* next) {
     if (!g_initialized) {
         return Status::NotInitialized;
     }
-    if (next == nullptr || next->state == tristos::proc::State::Unused) {
+    if (next == nullptr || next->state == trist::proc::State::Unused) {
         return Status::InvalidArg;
     }
 
-    if (prev != nullptr && prev != next && prev->state == tristos::proc::State::Running) {
-        prev->state = tristos::proc::State::Ready;
+    if (prev != nullptr && prev != next && prev->state == trist::proc::State::Running) {
+        prev->state = trist::proc::State::Ready;
     }
 
     if (next->kernel_stack_top != 0) {
         set_kernel_stack_top(next->kernel_stack_top);
     }
 
-    if (next->addr_space.cr3_phys != 0 && tristos::vm::is_initialized()) {
-        tristos::vm::activate_address_space(next->addr_space.cr3_phys);
+    if (next->addr_space.cr3_phys != 0 && trist::vm::is_initialized()) {
+        trist::vm::activate_address_space(next->addr_space.cr3_phys);
     }
 
-    next->state = tristos::proc::State::Running;
+    next->state = trist::proc::State::Running;
     if (table != nullptr) {
         table->set_current(next);
     }
 
-    tristos::proc::CpuContext* prev_ctx = (prev != nullptr) ? &prev->context : nullptr;
+    trist::proc::CpuContext* prev_ctx = (prev != nullptr) ? &prev->context : nullptr;
     context_switch_asm(prev_ctx, &next->context);
 
     // If next is a fresh Ring 3 process with a user CS/SS frame, enter user mode via iretq
-    if (next->privilege == tristos::proc::Privilege::User || is_ring3_context(next->context)) {
+    if (next->privilege == trist::proc::Privilege::User || is_ring3_context(next->context)) {
         const uint64_t user_cs =
             ((next->context.cs & 0x3ULL) == 3ULL) ? next->context.cs : kUserCodeSel;
         const uint64_t user_ss =
@@ -113,9 +113,9 @@ Status switch_process(tristos::proc::ProcessTable* table,
     return Status::Ok;
 }
 
-[[noreturn]] Status launch_user_process(tristos::proc::ProcessTable* table,
-                                        tristos::proc::Pcb* proc) {
-    if (proc == nullptr || proc->state == tristos::proc::State::Unused) {
+[[noreturn]] Status launch_user_process(trist::proc::ProcessTable* table,
+                                        trist::proc::Pcb* proc) {
+    if (proc == nullptr || proc->state == trist::proc::State::Unused) {
         halt_forever();
     }
 
@@ -128,11 +128,11 @@ Status switch_process(tristos::proc::ProcessTable* table,
         set_kernel_stack_top(proc->kernel_stack_top);
     }
 
-    if (proc->addr_space.cr3_phys != 0 && tristos::vm::is_initialized()) {
-        tristos::vm::activate_address_space(proc->addr_space.cr3_phys);
+    if (proc->addr_space.cr3_phys != 0 && trist::vm::is_initialized()) {
+        trist::vm::activate_address_space(proc->addr_space.cr3_phys);
     }
 
-    proc->state = tristos::proc::State::Running;
+    proc->state = trist::proc::State::Running;
     if (table != nullptr) {
         table->set_current(proc);
     }
@@ -161,4 +161,4 @@ const char* status_to_string(Status status) {
     }
 }
 
-} // namespace tristos::arch::x86_64
+} // namespace trist::arch::x86_64

@@ -14,7 +14,7 @@ int32_t handle_get_datetime(uint64_t arg0, uint64_t) {
 
     // Replace these reads with your real RTC / system clock getters in kernel/clock.hpp
     // and ensure `out` is mapped/writable for the calling app.
-    const auto now = tristos::clock::now();
+    const auto now = trist::clock::now();
     out->year = now.year;
     out->month = now.month;
     out->day = now.day;
@@ -31,7 +31,7 @@ int32_t handle_get_uptime_ms(uint64_t arg0, uint64_t) {
     }
 
     auto* out_ms = reinterpret_cast<uint64_t*>(arg0);
-    *out_ms = tristos::clock::uptime_ms();
+    *out_ms = trist::clock::uptime_ms();
     return static_cast<int32_t>(Status::Ok);
 }
 

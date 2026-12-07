@@ -3,7 +3,7 @@
 
 #include "uefi.hpp"
 
-namespace Trist::uefi {
+namespace trist::uefi {
 
 SecureBootStatus query_secure_boot(SystemTable* system_table) {
     SecureBootStatus status{};
@@ -81,4 +81,4 @@ bool enforce_image_policy(const SecureBootStatus& sb,
     return allow_unsigned_when_sb_off;
 }
 
-} // namespace Trist::uefi
+} // namespace trist::uefi

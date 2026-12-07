@@ -214,19 +214,19 @@ Status persist_metadata(Volume* vol) {
     hdr.reserved = 0;
     hdr.next_data_offset = vol->next_data_offset;
 
-    tristos::storage::Status st = vol->device->write_bytes(kSuperblockOffset, sizeof(hdr), &hdr);
-    if (st != tristos::storage::Status::Ok) {
+    trist::storage::Status st = vol->device->write_bytes(kSuperblockOffset, sizeof(hdr), &hdr);
+    if (st != trist::storage::Status::Ok) {
         return Status::IoError;
     }
 
     const uint64_t table_offset = kSuperblockOffset + sizeof(ImageHeader);
     st = vol->device->write_bytes(table_offset, sizeof(FileRecord) * kMaxFileRecords, vol->records);
-    if (st != tristos::storage::Status::Ok) {
+    if (st != trist::storage::Status::Ok) {
         return Status::IoError;
     }
 
     st = vol->device->flush();
-    if (st != tristos::storage::Status::Ok) {
+    if (st != trist::storage::Status::Ok) {
         return Status::IoError;
     }
 
@@ -240,8 +240,8 @@ Status load_metadata(Volume* vol) {
     }
 
     ImageHeader hdr{};
-    tristos::storage::Status st = vol->device->read_bytes(kSuperblockOffset, sizeof(hdr), &hdr);
-    if (st != tristos::storage::Status::Ok) {
+    trist::storage::Status st = vol->device->read_bytes(kSuperblockOffset, sizeof(hdr), &hdr);
+    if (st != trist::storage::Status::Ok) {
         return Status::IoError;
     }
     if (hdr.magic != kVolumeMagic) {
@@ -250,7 +250,7 @@ Status load_metadata(Volume* vol) {
 
     const uint64_t table_offset = kSuperblockOffset + sizeof(ImageHeader);
     st = vol->device->read_bytes(table_offset, sizeof(FileRecord) * kMaxFileRecords, vol->records);
-    if (st != tristos::storage::Status::Ok) {
+    if (st != trist::storage::Status::Ok) {
         return Status::IoError;
     }
 
@@ -318,7 +318,7 @@ Status create_entry_internal(Volume* vol,
 
 } // namespace
 
-Status bind_device(Volume* vol, tristos::storage::BlockDevice* device) {
+Status bind_device(Volume* vol, trist::storage::BlockDevice* device) {
     if (!vol) {
         return Status::InvalidArg;
     }
@@ -326,7 +326,7 @@ Status bind_device(Volume* vol, tristos::storage::BlockDevice* device) {
     return Status::Ok;
 }
 
-Status format(Volume* vol, tristos::storage::BlockDevice* device) {
+Status format(Volume* vol, trist::storage::BlockDevice* device) {
     if (!vol) {
         return Status::InvalidArg;
     }
@@ -347,7 +347,7 @@ Status format(Volume* vol, tristos::storage::BlockDevice* device) {
     return Status::Ok;
 }
 
-Status mount(Volume* vol, tristos::storage::BlockDevice* device) {
+Status mount(Volume* vol, trist::storage::BlockDevice* device) {
     if (!vol) {
         return Status::InvalidArg;
     }
@@ -656,9 +656,9 @@ Status read(Volume* vol, FileHandle* handle, size_t size, void* out_buf, size_t*
     const size_t to_read = (static_cast<uint64_t>(size) > avail) ? static_cast<size_t>(avail) : size;
 
     if (vol->device != nullptr) {
-        tristos::storage::Status st =
+        trist::storage::Status st =
             vol->device->read_bytes(rec->data_offset + handle->position, to_read, out_buf);
-        if (st != tristos::storage::Status::Ok) {
+        if (st != trist::storage::Status::Ok) {
             return Status::IoError;
         }
     } else {
@@ -704,9 +704,9 @@ Status write(Volume* vol, FileHandle* handle, size_t size, const void* in_buf, s
             if (end_addr > vol->device->info().total_bytes()) {
                 return Status::NoSpace;
             }
-            tristos::storage::Status st =
+            trist::storage::Status st =
                 vol->device->write_bytes(rec->data_offset + write_offset, size, in_buf);
-            if (st != tristos::storage::Status::Ok) {
+            if (st != trist::storage::Status::Ok) {
                 return Status::IoError;
             }
         }

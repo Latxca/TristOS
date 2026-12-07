@@ -1,12 +1,12 @@
 // TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
 // Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
-// See LICENSE in the repository root or Trist::version::license_text() for full terms.
+// See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #pragma once
 
 #include <cstdint>
 
-namespace Trist::version {
+namespace trist::version {
 
 inline constexpr uint16_t kMajor = 3;
 inline constexpr uint16_t kMinor = 8;
@@ -35,4 +35,4 @@ const BuildInfo& info();
 const char* full_string();
 const char* license_text();
 
-} // namespace Trist::version
+} // namespace trist::version

@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace tristos::net {
+namespace trist::net {
 
 inline constexpr size_t kMacAddrLen = 6;
 inline constexpr size_t kIpv4AddrLen = 4;
@@ -128,4 +128,4 @@ uint16_t internet_checksum(const uint8_t* data, size_t len);
 
 const char* status_to_string(Status status);
 
-} // namespace tristos::net
+} // namespace trist::net

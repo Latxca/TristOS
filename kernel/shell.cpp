@@ -3,7 +3,7 @@
 
 #include "shell.hpp"
 
-namespace Trist::shell {
+namespace trist::shell {
 
 namespace {
 
@@ -874,4 +874,4 @@ void run() {
     }
 }
 
-} // namespace Trist::shell
+} // namespace trist::shell

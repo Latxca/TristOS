@@ -30,19 +30,19 @@ enum class Status : uint8_t {
 struct Config {
     volatile uint8_t* mmio_base; // Mapped BAR0 virtual base address
     uint64_t hhdm_offset;        // Higher-half direct map offset (0 if identity-mapped)
-    tristos::net::Ipv4Address ip;
-    tristos::net::Ipv4Address netmask;
-    tristos::net::Ipv4Address gateway;
-    bool auto_init_net;          // Automatically call tristos::net::init() on success
+    trist::net::Ipv4Address ip;
+    trist::net::Ipv4Address netmask;
+    trist::net::Ipv4Address gateway;
+    bool auto_init_net;          // Automatically call trist::net::init() on success
 };
 
 Status init(const Config& config);
 bool is_initialized();
 void poll_link_status();
 
-tristos::net::MacAddress mac_address();
+trist::net::MacAddress mac_address();
 bool link_up();
-tristos::net::DriverOps driver_ops();
+trist::net::DriverOps driver_ops();
 
 bool transmit_frame(void* ctx, const uint8_t* frame, size_t len);
 size_t poll_receive_frame(void* ctx, uint8_t* out_frame, size_t max_len);

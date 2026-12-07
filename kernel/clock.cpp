@@ -3,6 +3,7 @@
 namespace trist::clock {
 
 static DateTime current;
+static uint64_t uptime_counter;
 static volatile uint16_t* const video = reinterpret_cast<volatile uint16_t*>(0xb8000);
 
 static uint8_t read_cmos(uint8_t address) {
@@ -32,13 +33,13 @@ static bool two_digits(const char* text, uint32_t offset, uint8_t* value) {
 }
 
 static void read_rtc() {
+    current.year = static_cast<uint16_t>(2000 + bcd_to_binary(read_cmos(0x09)));
     current.second = bcd_to_binary(read_cmos(0x00));
     current.minute = bcd_to_binary(read_cmos(0x02));
     current.hour = bcd_to_binary(read_cmos(0x04));
     current.day = bcd_to_binary(read_cmos(0x07));
     current.month = bcd_to_binary(read_cmos(0x08));
-    current.year = bcd_to_binary(read_cmos(0x09));
-}
+    }
 
 static uint8_t digit(uint8_t value, uint8_t place) {
     return static_cast<uint8_t>((value / place) % 10);
@@ -70,6 +71,7 @@ bool set_from_text(const char* text) {
     write_cmos(0x08, binary_to_bcd(requested.month));
     write_cmos(0x09, binary_to_bcd(requested.year));
     current = requested;
+    current.year = static_cast<uint16_t>(2000 + requested.year);
     update_screen();
     return true;
 }
@@ -89,6 +91,10 @@ void update_screen() {
 
 const DateTime& now() {
     return current;
+}
+
+uint64_t uptime_ms() {
+    return uptime_counter++;
 }
 
 }

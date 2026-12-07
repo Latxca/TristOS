@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace Trist::shell {
+namespace trist::shell {
 
 inline constexpr size_t kMaxLineLen = 160;
 inline constexpr size_t kMaxArgs = 12;
@@ -44,4 +44,4 @@ void init(const CommandContext& ctx);
 void run();
 bool execute_line(const char* raw_line, bool* out_should_exit = nullptr);
 
-} // namespace Trist::shell
+} // namespace trist::shell

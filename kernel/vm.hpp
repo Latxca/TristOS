@@ -77,18 +77,18 @@ Status destroy_address_space(uint64_t cr3_phys);
 Status map_page(uint64_t cr3_phys,
                 uint64_t virt_addr,
                 uint64_t phys_addr,
-                tristos::proc::MapFlags flags);
+                trist::proc::MapFlags flags);
 
 Status map_range(uint64_t cr3_phys,
                  uint64_t virt_start,
                  uint64_t phys_start,
                  size_t byte_len,
-                 tristos::proc::MapFlags flags);
+                 trist::proc::MapFlags flags);
 
 Status unmap_page(uint64_t cr3_phys, uint64_t virt_addr, bool free_phys_frame);
 Status unmap_range(uint64_t cr3_phys, uint64_t virt_start, size_t byte_len, bool free_phys_frames);
 
-Status protect_page(uint64_t cr3_phys, uint64_t virt_addr, tristos::proc::MapFlags flags);
+Status protect_page(uint64_t cr3_phys, uint64_t virt_addr, trist::proc::MapFlags flags);
 
 bool translate(uint64_t cr3_phys,
                uint64_t virt_addr,

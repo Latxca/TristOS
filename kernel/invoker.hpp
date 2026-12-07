@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace Trist::invoker {
+namespace trist::invoker {
 
 inline constexpr uint32_t kTexeMagic = 0x45584554u; // "TEXE" little-endian
 inline constexpr size_t kMaxNameLen = 64;
@@ -72,7 +72,7 @@ const char* status_to_string(Status status);
 
 namespace {
 
-// Static staging buffer for loading a .texe image from Trist::fs without heap allocation.
+// Static staging buffer for loading a .texe image from trist::fs without heap allocation.
 // Adjust size if your .texe payloads grow larger.
 constexpr size_t kMaxTexeImageBytes = 32 * 1024;
 uint8_t g_texe_load_buf[kMaxTexeImageBytes];
@@ -85,12 +85,12 @@ bool load_texe_from_fs(const char* path_or_name,
         return false;
     }
 
-    auto* vol = static_cast<Trist::fs::Volume*>(context);
+    auto* vol = static_cast<trist::fs::Volume*>(context);
     if (!vol || !vol->mounted) {
         return false;
     }
 
-    const Trist::fs::FileRecord* rec = Trist::fs::find_path(vol, path_or_name);
+    const trist::fs::FileRecord* rec = trist::fs::find_path(vol, path_or_name);
     if (!rec || !rec->in_use) {
         return false;
     }
@@ -99,7 +99,7 @@ bool load_texe_from_fs(const char* path_or_name,
     }
 
     size_t bytes_read = 0;
-    Trist::fs::Status st = Trist::fs::read_file_bytes(
+    trist::fs::Status st = trist::fs::read_file_bytes(
         vol,
         path_or_name,
         0,
@@ -107,7 +107,7 @@ bool load_texe_from_fs(const char* path_or_name,
         g_texe_load_buf,
         &bytes_read
     );
-    if (st != Trist::fs::Status::Ok || bytes_read != static_cast<size_t>(rec->size_bytes)) {
+    if (st != trist::fs::Status::Ok || bytes_read != static_cast<size_t>(rec->size_bytes)) {
         return false;
     }
 
@@ -116,4 +116,4 @@ bool load_texe_from_fs(const char* path_or_name,
     return true;
 }
 
-} // namespace Trist::invoker
+} // namespace trist::invoker

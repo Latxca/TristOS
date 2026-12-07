@@ -1,7 +1,7 @@
 #include "pcb.hpp"
 #include "texe.hpp"
 
-namespace tristos::proc {
+namespace trist::proc {
 namespace {
 
 inline constexpr uint64_t kDefaultUserStackSize = 16384; // 16 KiB
@@ -146,7 +146,7 @@ Pcb* ProcessTable::create_from_image(uint32_t ppid,
 }
 
 Pcb* create_process_from_texe(ProcessTable* table,
-                              const tristos::texe::LoadedImage& image,
+                              const trist::texe::LoadedImage& image,
                               uint32_t ppid,
                               uint32_t uid,
                               uint32_t gid,
@@ -241,4 +241,4 @@ bool ProcessTable::terminate(uint32_t pid, int32_t exit_code) {
     return true;
 }
 
-} // namespace tristos::proc
+} // namespace trist::proc

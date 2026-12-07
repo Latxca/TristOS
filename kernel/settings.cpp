@@ -6,7 +6,7 @@
 #include "kernel.hpp"
 #include "version.hpp"
 
-namespace Trist {
+namespace trist {
 
 // Declared in main.cpp
 extern int console_read_line(char* buffer, uint32_t capacity, bool echo);
@@ -260,4 +260,4 @@ void settings_app() {
     }
 }
 
-} // namespace Trist
+} // namespace trist
