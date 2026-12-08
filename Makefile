@@ -42,6 +42,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/settings.o \
 	$(BUILD)/storage.o \
 	$(BUILD)/devices.o \
+	$(BUILD)/audio.o \
 	$(BUILD)/media.o \
 	$(BUILD)/hardware.o \
 	$(BUILD)/drivers.o \

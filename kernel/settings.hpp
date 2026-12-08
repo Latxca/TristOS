@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include "devices.hpp"
 
 namespace trist {
 
@@ -14,6 +15,8 @@ struct SystemSettings {
     bool secure_boot_strict = true;
     bool firewall_enabled = true;
     bool defender_realtime = true;
+    bool camera_cutoff = true;
+    bool microphone_cutoff = true;
     char hostname[32] = "TRISTOS-X64";
     char prompt_prefix[16] = "T:\\>";
 };

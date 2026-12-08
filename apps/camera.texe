@@ -1,0 +1,5 @@
+TRISTEXE
+VERSION=1
+TYPE=application,privacy-sensitive
+ENTRY=camera
+DESCRIPTION=TristOS camera preview and capture app

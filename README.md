@@ -1,65 +1,177 @@
-# TristOS v3.8
+# TristOS 3.9
 
-**TristOS Proprietary Source-Available License**  
-Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+TristOS is a freestanding x86-64 operating-system project written primarily in C++17, with NASM boot and architecture code.
 
-TristOS v3.8 is a freestanding 64-bit (`x86_64`) operating system featuring a Windows NT 5.1-inspired command-line and system utility environment (`tristcmd` / `tristexplorer.texe`), `.texe` application execution, ChaCha20-256 encryption and integrity signature verification, and dual-mode boot support for both legacy BIOS and UEFI with Secure Boot enforcement.
+**Copyright (c) 2026 Aaron Sumler**  
+**License:** TristOS Proprietary Source-Available License  
+See [`LICENSE`](LICENSE) for the complete terms.
 
----
+## What is new in 3.9
 
-## What's New in v3.8
+TristOS 3.9 is the application and platform foundation release. It adds:
 
-* **UEFI Bootloader & `BootInfo` Handoff (`boot/efi/`):** Added a native `x86_64` UEFI bootloader (`BOOTX64.EFI`) packaged inside a FAT EFI System Partition image (`efiboot.img`) on `tristos.iso`. It queries UEFI firmware state, retrieves the memory map, calls `ExitBootServices`, and passes a `Trist::uefi::BootInfo` structure via `RDI` (System V ABI) to `_start` while preserving legacy BIOS compatibility.
-* **UEFI Secure Boot & Signature Policy Enforcement (`kernel/uefi.hpp`, `kernel/uefi.cpp`):** Reads UEFI `SecureBoot` and `SetupMode` variables via `RuntimeServices->GetVariable` and enforces signature verification policies (`enforce_image_policy` and `verify_fs_image_signature` hooked to `Trist::fs::verify_signature`) prior to launching images.
-* **Expanded 128 KiB (256-Sector) Kernel Budget:** Raised the `kernel.bin` cap and padding size to `131072` bytes (`256` 512-byte sectors) and updated `boot/stage2.asm` to read the kernel in two `128`-sector BIOS `INT 13h AH=42h` chunks (`0x1000:0x0000` and `0x2000:0x0000`) before copying into long mode (`0x100000`).
-* **NT 5.1-Style Shell & `.texe` Invoker:** Integrated `tristcmd` command parity (`dir`, `cd`, `md`, `rd`, `type`, `copy`, `del`, `ren`, `tree`, `cls`, `echo`, `color`, `prompt`, `set`, and more) alongside `.texe` invocation and version/license diagnostics.
-* **80x25 VGA Console & Taskbar:** Scrollable 24-row console (`rows 0–23`) with configurable color attributes, a persistent row-24 taskbar, and real-time clock status updates.
+- A reusable `trist::shell` command interface and `trist::invoker` Texe application registry.
+- Interactive Texe applications with text UIs instead of startup-only placeholders.
+- `calculator.texe`, `webbrowser.texe`, `texteditor.texe`, `pdfviewer.texe`, `office.texe`, `camera.texe`, and `sound.texe` application entry points.
+- A hierarchical `T:` filesystem layout with `TristOS`, `Programs`, `ProgramData`, and `Users` trees.
+- Windows-style user profile folders, including Desktop, Documents, Downloads, Music, Pictures, Videos, `AppData\Local`, and `AppData\Roaming`.
+- The `trist::fsio` block/file I/O layer in `fs_io.cpp` and `fs_io.hpp`.
+- File handles, block reads/writes, seeking, file statistics, and filesystem synchronization.
+- File ownership, groups, ACLs, protected system files, and integrity-signature verification.
+- A generic driver registry for VGA, PS/2, BIOS disk, USB, Wi-Fi, Bluetooth, ATA, networking, camera, and microphone hardware.
+- Camera and microphone privacy cutoffs in Settings, enabled by default.
+- Audio input/output service APIs with microphone mute integration, sample-rate state, playback, and capture boundaries.
+- Serial modem detection, Hayes dial support, telephone state tracking, and Morse encode/decode support.
+- UEFI boot metadata and Secure Boot policy handling alongside the legacy BIOS path.
+- Per-process structures, virtual-memory address-space support, Ring 3 context preparation, TSS/task switching, and x86-64 process metadata.
+- Twenty-five registered process slots, including networking, device, security, update, wallpaper, language, media, backup, event-log, and application-model services.
+- A first-boot setup flow that creates an administrator account, configures storage, and sets the RTC.
+- A hidden disabled built-in administrator record and `users`/`admins` permission groups.
+- CPU, RAM, storage, SMBIOS motherboard, and generated system-name detection.
+- Ctrl+Alt+Delete handling for lock, sign-out, and power-off actions.
+- Proprietary TristOS license headers on kernel, boot, driver, and architecture source files.
 
----
+## Requirements
 
-## Boot Architecture
+- NASM
+- GNU Make
+- A freestanding-capable x86-64 C++ compiler such as `g++` or `x86_64-elf-g++`
+- GNU `ld` and `objcopy`
+- Python 3
+- QEMU (`qemu-system-x86_64`)
+- Optional UEFI image tools: `xorriso`, `mkfs.vfat`, `mtools`, and an x86-64 EFI compiler
 
-TristOS v3.8 supports booting via two complementary paths embedded into `build/tristos.iso`:
+## Build and run
 
-1. **Legacy BIOS Path (`boot.img`):**
-   * `boot/boot.asm` (MBR, 512 bytes) detects recovery mode keys, sets up the stack, and loads `stage2.asm` (`16` sectors) via `INT 13h AH=42h`.
-   * `boot/stage2.asm` (`8192` bytes) provides the recovery/diagnostics menu, reads `256` kernel sectors in two `128`-sector `INT 13h` chunks, gathers `E820` memory map and disk info, transitions to protected and 64-bit long mode, and jumps to `0x100000`.
-2. **UEFI Path (`efiboot.img` -> `EFI/BOOT/BOOTX64.EFI`):**
-   * `boot/efi/efi_main.cpp` and `boot/efi/uefi_boot.hpp` query `SecureBoot` and `SetupMode`, evaluate image integrity policies, collect memory map details, exit boot services, and hand off `Trist::uefi::BootInfo` to `_start(const Trist::uefi::BootInfo* boot_info)`.
-
----
-
-## Building and Running
-
-### Prerequisites
-
-* `nasm`, `g++` (`x86_64-elf` or freestanding `g++`), `ld`, `objcopy`, `xorriso`, `qemu-system-x86_64`, `python3`
-* For UEFI (`BOOTX64.EFI` and `efiboot.img`): `x86_64-w64-mingw32-g++`, `mkfs.vfat`, `mtools` (`mmd`, `mcopy`), and an OVMF firmware image (`OVMF.fd`) for QEMU UEFI testing.
-
-### Build Commands
-
-```bash
-# Build BIOS + UEFI bootable ISO (build/tristos.iso)
+```sh
 make
-
-# Run ISO in QEMU (BIOS)
 make run
-
-# Run ISO in QEMU with OVMF (UEFI)
-make run-uefi
-
-# Run headless QEMU smoke test
-make smoke-test
-
-# Generate SHA-256 checksums
-make checksum
-
-# Clean build artifacts
-make clean
 ```
 
----
+The ISO is created at `build/tristos.iso`.
 
-## Licensing
+UEFI execution can be attempted with:
 
-TristOS v3.8 is distributed under the **TristOS Proprietary Source-Available License** (Copyright (c) 2026 Aaron Sumler. All Rights Reserved). Runtime version and license metadata are available directly inside the system via `Trist::version` and shell commands.
+```sh
+make run-uefi
+```
+
+Available validation targets include:
+
+```sh
+make smoke-test
+make checksum
+```
+
+## Boot flow
+
+1. The BIOS boot sector loads the recovery manager using INT 13h extensions. Holding Shift during startup selects the recovery menu; a normal boot continues directly.
+2. The second stage enters x86-64 long mode and loads the kernel.
+3. The kernel initializes VGA output, hardware information, drivers, processes, services, storage, networking, the filesystem, users, and the application runtime.
+4. `systemui.texe`, the taskbar, Explorer, Settings, and the shell provide the initial interactive desktop experience.
+
+The UEFI path supplies boot metadata and Secure Boot state to the kernel through `uefi::BootInfo` when available.
+
+## Filesystem layout
+
+The main system volume is `T:`. The first external volume is assigned `E:` and later devices may use subsequent drive letters.
+
+```text
+T:\
+├── TristOS\
+│   ├── System504\
+│   ├── Drivers\
+│   ├── Config\
+│   ├── Temp\
+│   └── Logs\
+├── Programs\
+├── ProgramData\
+│   └── Shared\
+└── Users\
+    ├── Public\
+    └── <Username>\
+        ├── Desktop\
+        ├── Documents\
+        ├── Downloads\
+        ├── Music\
+        ├── Pictures\
+        ├── Videos\
+        └── AppData\
+            ├── Local\
+            └── Roaming\
+```
+
+System applications and protected services are stored in `T:\TristOS\System504`. Native applications are stored in `T:\Programs`, shared application data is stored in `T:\ProgramData`, and user-specific data belongs in the user profile.
+
+## Application system
+
+TristOS uses `.texe` as its native application extension. Applications can be launched from the shell with:
+
+```text
+START calculator.texe
+RUN texteditor.texe
+```
+
+The current application registry includes:
+
+- `locksystem.texe` — lock-screen service
+- `tristexplorer.texe` — Explorer and shell integration
+- `systemui.texe` — desktop and taskbar screen application
+- `settings.texe` — system settings and account controls
+- `calculator.texe` — interactive calculator
+- `webbrowser.texe` — URL input and network request UI
+- `texteditor.texe` — line-oriented text editor UI
+- `pdfviewer.texe` — PDF viewer UI foundation
+- `office.texe` — business workspace foundation
+- `camera.texe` — camera preview/capture UI foundation
+- `sound.texe` — audio input/output status application
+- `photos.texe` — photo library UI foundation
+- `videos.texe` — video library UI foundation
+- `telephone.texe` — modem telephone and Morse service
+- `defender.texe` — system integrity/antivirus service
+- `controlpanel.texe` — control panel
+- `backup.texe` — backup utility
+- `eventviewer.texe` — event viewer
+- `calendar.texe` — calendar
+- `contacts.texe` — contacts
+
+`.exe`/DOS-PE image headers are recognized for compatibility, but full PE user-mode execution is not enabled yet. The current registered Texe handlers run through a common entry interface; the VM and PCB work provides the foundation for moving those handlers into isolated Ring 3 processes.
+
+## Shell commands
+
+The current shell supports commands including:
+
+```text
+HELP DIR TREE CD MKDIR RMDIR TYPE COPY DEL REN
+SET COLOR PROMPT TASKMGR DEFENDER FIREWALL
+BROWSER CALC PHOTOS VIDEOS START RUN TELEPHONE
+VER LICENSE TIME EXIT
+```
+
+`Ctrl+Alt+Delete` opens the lock, sign-out, and power-off menu.
+
+## Security and privacy
+
+- System files are marked protected and checked with integrity signatures.
+- Users have owners, groups, and access permissions.
+- The OOBE-created account belongs to `admins`.
+- The built-in administrator record is hidden and disabled by default.
+- Camera and microphone cutoffs are enabled by default.
+- Settings exposes independent camera and microphone privacy controls.
+- Trist Defender and the firewall service boundaries are present.
+- Wi-Fi and Bluetooth profile state can be remembered by their service layer.
+- Secure Boot state can be queried through the UEFI runtime metadata path.
+
+## Current limitations
+
+TristOS 3.9 is a freestanding development release, not a production operating system. The following areas still require hardware-specific or persistent implementations:
+
+- Full Ring 3 launch, syscall entry, interrupt/exception recovery, and process scheduling.
+- Persistent filesystem journaling, complete Microsoft NTFS compatibility, and durable ACL storage.
+- Real USB, camera, microphone, audio, Wi-Fi, Bluetooth, and GPU drivers.
+- PPP negotiation for dial-up Internet and analog telegraph decoding.
+- Full PE executable loading and user-mode `.exe` compatibility.
+- HTML rendering, media codecs, PDF parsing, and persistent encrypted credential storage.
+- Real disk installation and partition management.
+
+The current code provides the interfaces, registries, safety boundaries, and interactive UI foundations for those services.

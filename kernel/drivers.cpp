@@ -1,10 +1,14 @@
+// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
+// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+// See LICENSE in the repository root or trist::version::license_text() for full terms.
+
 #include "drivers.hpp"
 #include "kernel.hpp"
 
 namespace trist::drivers {
 
 void initialize(DriverTable* table) {
-    table->count = 8;
+    table->count = 10;
     table->entries[0] = {"generic-vga", true, true};
     table->entries[1] = {"generic-ps2-keyboard", true, true};
     table->entries[2] = {"generic-bios-disk", true, true};
@@ -13,6 +17,8 @@ void initialize(DriverTable* table) {
     table->entries[5] = {"generic-bluetooth", false, true};
     table->entries[6] = {"generic-ata-storage", false, true};
     table->entries[7] = {"generic-network", false, true};
+    table->entries[8] = {"generic-camera", false, true};
+    table->entries[9] = {"generic-microphone", false, true};
 }
 
 void show(const DriverTable* table) {

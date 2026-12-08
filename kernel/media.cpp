@@ -1,3 +1,7 @@
+// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
+// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+// See LICENSE in the repository root or trist::version::license_text() for full terms.
+
 #include "media.hpp"
 #include "kernel.hpp"
 
@@ -76,6 +80,13 @@ void office_suite() {
     console_write_line("+---------------- TristOS Office ----------------+");
     console_write_line("Writer, spreadsheet, and presentation workspaces are ready.");
     console_write_line("Use texteditor.texe to create a document.");
+}
+
+void camera() {
+    console_write_line("+---------------- Camera ----------------+");
+    console_write_line("Camera preview and capture service");
+    console_write_line("The camera privacy cutoff must be disabled in Settings before capture.");
+    console_write_line("Camera frames will be delivered by the camera driver when hardware is detected.");
 }
 
 }

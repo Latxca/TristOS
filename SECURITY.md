@@ -7,7 +7,7 @@ Security updates and kernel/subsystem patches are provided for the active develo
 | Version / Branch | Architecture | Supported |
 | :--- | :--- | :--- |
 | `main` (Active Development) | x86-64 (Intel / AMD) | :white_check_mark: |
-| Latest Release (`v3.8`) | x86-64 (Intel / AMD) | :white_check_mark: |
+| Latest Release (`v3.9`) | x86-64 (Intel / AMD) | :white_check_mark: |
 | Older Pre-releases / Legacy | All | :x: |
 
 ---
