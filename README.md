@@ -11,6 +11,9 @@ See [`LICENSE`](LICENSE) for the complete terms.
 TristOS 3.9 is the application and platform foundation release. It adds:
 
 - A reusable `trist::shell` command interface and `trist::invoker` Texe application registry.
+- A browser subsystem with HTTPS URL detection, certificate-trust checks, CSS rule preview, and sandboxed JavaScript execution boundaries.
+- A TristOS-native codec abstraction for H.264, H.265, VP8, VP9, and AV1 with I420/NV12 frame formats.
+- A generic GPU/IGPU rendering backend with VGA framebuffer drawing and future hardware-acceleration hooks.
 - Interactive Texe applications with text UIs instead of startup-only placeholders.
 - `calculator.texe`, `webbrowser.texe`, `texteditor.texe`, `pdfviewer.texe`, `office.texe`, `camera.texe`, and `sound.texe` application entry points.
 - A hierarchical `T:` filesystem layout with `TristOS`, `Programs`, `ProgramData`, and `Users` trees.
@@ -19,6 +22,7 @@ TristOS 3.9 is the application and platform foundation release. It adds:
 - File handles, block reads/writes, seeking, file statistics, and filesystem synchronization.
 - File ownership, groups, ACLs, protected system files, and integrity-signature verification.
 - A generic driver registry for VGA, PS/2, BIOS disk, USB, Wi-Fi, Bluetooth, ATA, networking, camera, and microphone hardware.
+- A built-in certificate trust store and `certmgr.texe` manager with TristOS root/system-signing entries and a DevToolsAndStuff development CA entry.
 - Camera and microphone privacy cutoffs in Settings, enabled by default.
 - Audio input/output service APIs with microphone mute integration, sample-rate state, playback, and capture boundaries.
 - Serial modem detection, Hayes dial support, telephone state tracking, and Morse encode/decode support.
@@ -119,14 +123,15 @@ The current application registry includes:
 - `systemui.texe` — desktop and taskbar screen application
 - `settings.texe` — system settings and account controls
 - `calculator.texe` — interactive calculator
-- `webbrowser.texe` — URL input and network request UI
+- `webbrowser.texe` — HTTP/HTTPS URL UI with secure-connection status, CSS, and sandboxed JavaScript boundaries
 - `texteditor.texe` — line-oriented text editor UI
 - `pdfviewer.texe` — PDF viewer UI foundation
 - `office.texe` — business workspace foundation
 - `camera.texe` — camera preview/capture UI foundation
 - `sound.texe` — audio input/output status application
+- `certmgr.texe` — certificate and trust-store manager
 - `photos.texe` — photo library UI foundation
-- `videos.texe` — video library UI foundation
+- `videos.texe` — video library UI foundation with codec and pixel-format reporting
 - `telephone.texe` — modem telephone and Morse service
 - `defender.texe` — system integrity/antivirus service
 - `controlpanel.texe` — control panel
@@ -171,7 +176,7 @@ TristOS 3.9 is a freestanding development release, not a production operating sy
 - Real USB, camera, microphone, audio, Wi-Fi, Bluetooth, and GPU drivers.
 - PPP negotiation for dial-up Internet and analog telegraph decoding.
 - Full PE executable loading and user-mode `.exe` compatibility.
-- HTML rendering, media codecs, PDF parsing, and persistent encrypted credential storage.
+- Full TLS handshake/record processing, HTTP transport, HTML rendering, JavaScript engine, CSS layout, media codecs, PDF parsing, and persistent encrypted credential storage.
 - Real disk installation and partition management.
 
 The current code provides the interfaces, registries, safety boundaries, and interactive UI foundations for those services.

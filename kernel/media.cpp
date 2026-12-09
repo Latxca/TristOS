@@ -1,9 +1,6 @@
-// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
-// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
-// See LICENSE in the repository root or trist::version::license_text() for full terms.
-
 #include "media.hpp"
 #include "kernel.hpp"
+#include "web.hpp"
 
 namespace trist::media {
 
@@ -13,16 +10,7 @@ static bool equal(const char* left, const char* right) {
 }
 
 void browser() {
-    console_write_line("+---------------- TristOS Web Browser ----------------+");
-    console_write_line("| Enter a URL, or type back to return.                 |");
-    char url[128];
-    console_write("URL> ");
-    console_read_line(url, sizeof(url));
-    if (!equal(url, "back")) {
-        console_write("Browser request queued for: ");
-        console_write_line(url);
-        console_write_line("Network fetch/rendering is provided by the network service.");
-    }
+    web::browser_ui();
 }
 
 void calculator() {
@@ -54,6 +42,8 @@ void photos() {
 void videos() {
     console_write_line("+---------------- Videos ----------------+");
     console_write_line("Video library: T:/Users/<user>/Videos");
+    console_write_line("Codecs: H.264 H.265 VP8 VP9 AV1");
+    console_write_line("Pixel formats: I420 NV12");
     console_write_line("Commands: play <file>, back");
 }
 

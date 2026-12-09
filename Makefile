@@ -43,6 +43,9 @@ KERNEL_OBJECTS := \
 	$(BUILD)/storage.o \
 	$(BUILD)/devices.o \
 	$(BUILD)/audio.o \
+	$(BUILD)/certs.o \
+	$(BUILD)/web.o \
+	$(BUILD)/video.o \
 	$(BUILD)/media.o \
 	$(BUILD)/hardware.o \
 	$(BUILD)/drivers.o \
