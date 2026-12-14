@@ -4,13 +4,57 @@
 
 #pragma once
 
+#include "fs.hpp"
+#include <stddef.h>
 #include <stdint.h>
 
 namespace trist::services {
 
 struct WifiProfile { char ssid[32]; char password[64]; uint8_t encrypted; uint8_t used; };
 struct BluetoothDevice { char name[32]; uint8_t paired; uint8_t trusted; };
-struct SecurityState { bool defender_enabled; bool firewall_enabled; bool updates_enabled; char language[16]; WifiProfile wifi[8]; BluetoothDevice bluetooth[8]; };
+
+enum class EventSeverity : uint8_t {
+    Info = 0,
+    Warning,
+    Security,
+    Error
+};
+
+struct EventEntry {
+    uint64_t timestamp_ms;
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t second;
+    EventSeverity severity;
+    char source[20];
+    char message[72];
+};
+
+enum class DesktopTheme : uint8_t {
+    ClassicTeal = 0,
+    MidnightBlue,
+    SlateDark,
+    EmeraldMatrix
+};
+
+struct IndexStats {
+    uint32_t files;
+    uint32_t directories;
+    uint64_t total_bytes;
+};
+
+struct SecurityState {
+    bool defender_enabled;
+    bool firewall_enabled;
+    bool updates_enabled;
+    char language[16];
+    WifiProfile wifi[8];
+    BluetoothDevice bluetooth[8];
+    DesktopTheme theme;
+    uint32_t firewall_blocked_count;
+};
+
+inline constexpr size_t kMaxEventLogEntries = 48;
 
 void initialize(SecurityState* state);
 void show(const SecurityState* state);
@@ -19,4 +63,33 @@ void remember_bluetooth(SecurityState* state, const char* name, bool trusted);
 void defender_scan(const SecurityState* state);
 void firewall_status(const SecurityState* state);
 
-}
+// eventlogd
+void log_event(const char* source, EventSeverity severity, const char* message);
+size_t event_count();
+const EventEntry* get_event(size_t index);
+const char* severity_label(EventSeverity sev);
+bool flush_event_log(trist::fs::Volume* vol);
+
+// clipboardd
+void set_clipboard(const char* text);
+const char* get_clipboard();
+
+// notifd
+void push_notification(const char* title, const char* body);
+void clear_notification();
+bool has_notification();
+const char* notification_title();
+const char* notification_body();
+
+// indexerd
+void update_file_index(const trist::fs::Volume* vol);
+IndexStats index_stats();
+
+// wallpaperd
+void set_theme(SecurityState* state, DesktopTheme theme);
+uint8_t theme_desktop_attr(DesktopTheme theme);
+uint8_t theme_window_attr(DesktopTheme theme);
+uint8_t theme_title_active_attr(DesktopTheme theme);
+const char* theme_name(DesktopTheme theme);
+
+} // namespace trist::services

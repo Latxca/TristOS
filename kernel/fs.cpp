@@ -218,12 +218,12 @@ Status persist_metadata(Volume* vol) {
     hdr.reserved = 0;
     hdr.next_data_offset = vol->next_data_offset;
 
-    trist::storage::Status st = vol->device->write_bytes(kSuperblockOffset, sizeof(hdr), &hdr);
+    trist::storage::Status st = vol->device->write_bytes(vol->base_offset + kSuperblockOffset, sizeof(hdr), &hdr);
     if (st != trist::storage::Status::Ok) {
         return Status::IoError;
     }
 
-    const uint64_t table_offset = kSuperblockOffset + sizeof(ImageHeader);
+    const uint64_t table_offset = vol->base_offset + kSuperblockOffset + sizeof(ImageHeader);
     st = vol->device->write_bytes(table_offset, sizeof(FileRecord) * kMaxFileRecords, vol->records);
     if (st != trist::storage::Status::Ok) {
         return Status::IoError;
@@ -238,13 +238,16 @@ Status persist_metadata(Volume* vol) {
     return Status::Ok;
 }
 
-Status load_metadata(Volume* vol) {
+Status load_metadata_at(Volume* vol, uint64_t base_offset) {
     if (!vol || !vol->device) {
         return Status::InvalidArg;
     }
+    if (base_offset + kDefaultDataStartOffset > vol->device->info().total_bytes()) {
+        return Status::NotFound;
+    }
 
     ImageHeader hdr{};
-    trist::storage::Status st = vol->device->read_bytes(kSuperblockOffset, sizeof(hdr), &hdr);
+    trist::storage::Status st = vol->device->read_bytes(base_offset + kSuperblockOffset, sizeof(hdr), &hdr);
     if (st != trist::storage::Status::Ok) {
         return Status::IoError;
     }
@@ -252,7 +255,7 @@ Status load_metadata(Volume* vol) {
         return Status::BadSignature;
     }
 
-    const uint64_t table_offset = kSuperblockOffset + sizeof(ImageHeader);
+    const uint64_t table_offset = base_offset + kSuperblockOffset + sizeof(ImageHeader);
     st = vol->device->read_bytes(table_offset, sizeof(FileRecord) * kMaxFileRecords, vol->records);
     if (st != trist::storage::Status::Ok) {
         return Status::IoError;
@@ -262,6 +265,7 @@ Status load_metadata(Volume* vol) {
         mem_zero(&vol->handles[i], sizeof(FileHandle));
     }
 
+    vol->base_offset = base_offset;
     vol->magic = hdr.magic;
     vol->next_inode = (hdr.next_inode > kRootInode) ? hdr.next_inode : (kRootInode + 1);
     vol->record_count = hdr.record_count;
@@ -330,7 +334,7 @@ Status bind_device(Volume* vol, trist::storage::BlockDevice* device) {
     return Status::Ok;
 }
 
-Status format(Volume* vol, trist::storage::BlockDevice* device) {
+Status format(Volume* vol, trist::storage::BlockDevice* device, uint64_t base_offset) {
     if (!vol) {
         return Status::InvalidArg;
     }
@@ -341,6 +345,7 @@ Status format(Volume* vol, trist::storage::BlockDevice* device) {
         return Status::AccessDenied;
     }
 
+    vol->base_offset = base_offset;
     reset_volume_tables(vol);
     vol->mounted = true;
     vol->dirty = true;
@@ -363,11 +368,16 @@ Status mount(Volume* vol, trist::storage::BlockDevice* device) {
     }
 
     if (vol->device != nullptr) {
-        Status load_st = load_metadata(vol);
+        // Check installed bootable HDD/SSD partition offset (LBA 512) first, then raw offset 0
+        Status load_st = load_metadata_at(vol, kInstalledPartitionOffset);
+        if (load_st != Status::Ok) {
+            load_st = load_metadata_at(vol, 0);
+        }
         if (load_st != Status::Ok) {
             return load_st;
         }
     } else if (vol->magic != kVolumeMagic) {
+        vol->base_offset = 0;
         reset_volume_tables(vol);
     }
 
@@ -700,7 +710,7 @@ Status read(Volume* vol, FileHandle* handle, size_t size, void* out_buf, size_t*
 
     if (vol->device != nullptr) {
         trist::storage::Status st =
-            vol->device->read_bytes(rec->data_offset + handle->position, to_read, out_buf);
+            vol->device->read_bytes(vol->base_offset + rec->data_offset + handle->position, to_read, out_buf);
         if (st != trist::storage::Status::Ok) {
             return Status::IoError;
         }
@@ -743,12 +753,12 @@ Status write(Volume* vol, FileHandle* handle, size_t size, const void* in_buf, s
     const uint64_t write_offset = has_flag(handle->flags, OpenFlags::Append) ? rec->size_bytes : handle->position;
     if (size > 0) {
         if (vol->device != nullptr) {
-            const uint64_t end_addr = rec->data_offset + write_offset + size;
+            const uint64_t end_addr = vol->base_offset + rec->data_offset + write_offset + size;
             if (end_addr > vol->device->info().total_bytes()) {
                 return Status::NoSpace;
             }
             trist::storage::Status st =
-                vol->device->write_bytes(rec->data_offset + write_offset, size, in_buf);
+                vol->device->write_bytes(vol->base_offset + rec->data_offset + write_offset, size, in_buf);
             if (st != trist::storage::Status::Ok) {
                 return Status::IoError;
             }

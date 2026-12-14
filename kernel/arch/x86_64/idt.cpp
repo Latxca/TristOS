@@ -8,6 +8,7 @@
 #include "../../clock.hpp"
 #include "../../drivers/keyboard.hpp"
 #include "../../fs.hpp"
+#include "../../fs_io.hpp"
 #include "../../kernel.hpp"
 #include "../../panic.hpp"
 #include "../../vm.hpp"
@@ -199,6 +200,55 @@ void handle_syscall(InterruptFrame* frame) {
         }
         case 4: { // sys_get_uptime_ms()
             frame->rax = trist::clock::uptime_ms();
+            return;
+        }
+        case 5: { // sys_open(const char* path, uint32_t flags)
+            const uint64_t path_va = frame->rdi;
+            const uint32_t flags = static_cast<uint32_t>(frame->rsi);
+            if (!validate_user_ptr(path_va, 1, false)) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            char path_buf[trist::fsio::MAX_PATH_LEN]{};
+            const auto* upath = reinterpret_cast<const char*>(path_va);
+            size_t len = 0;
+            while (len + 1 < sizeof(path_buf) && validate_user_ptr(path_va + len, 1, false)) {
+                path_buf[len] = upath[len];
+                if (path_buf[len] == '\0') break;
+                ++len;
+            }
+            path_buf[sizeof(path_buf) - 1] = '\0';
+            trist::fsio::FileHandle fd = trist::fsio::INVALID_HANDLE;
+            if (trist::fsio::open(path_buf, flags, fd) != trist::fsio::IoStatus::Ok) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            frame->rax = static_cast<uint64_t>(fd);
+            return;
+        }
+        case 6: { // sys_read(int32_t fd, void* dst, size_t len)
+            const auto fd = static_cast<trist::fsio::FileHandle>(frame->rdi);
+            const uint64_t dst_va = frame->rsi;
+            const size_t req_len = static_cast<size_t>(frame->rdx);
+            const size_t capped = (req_len > 4096) ? 4096 : req_len;
+            if (capped == 0) {
+                frame->rax = 0;
+                return;
+            }
+            if (!validate_user_ptr(dst_va, capped, true)) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            size_t out_read = 0;
+            const auto st = trist::fsio::read(fd, reinterpret_cast<void*>(dst_va), capped, out_read);
+            frame->rax = (st == trist::fsio::IoStatus::Ok || st == trist::fsio::IoStatus::EndOfFile)
+                             ? static_cast<uint64_t>(out_read)
+                             : static_cast<uint64_t>(-1);
+            return;
+        }
+        case 7: { // sys_close(int32_t fd)
+            const auto fd = static_cast<trist::fsio::FileHandle>(frame->rdi);
+            frame->rax = (trist::fsio::close(fd) == trist::fsio::IoStatus::Ok) ? 0ULL : static_cast<uint64_t>(-1);
             return;
         }
         case 9: { // sys_yield()

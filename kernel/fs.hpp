@@ -19,6 +19,7 @@ inline constexpr size_t kMaxFileRecords = 256;
 inline constexpr size_t kMaxOpenHandles = 64;
 inline constexpr size_t kSignatureSize = 32;
 inline constexpr uint32_t kVolumeMagic = 0x54525354u; // "TRST"
+inline constexpr uint64_t kInstalledPartitionOffset = 512ULL * 512ULL; // LBA 512 (leaves LBA 0..511 for boot+kernel)
 
 enum class Status : uint8_t {
     Ok = 0,
@@ -95,6 +96,7 @@ struct Volume {
     bool mounted;
     bool dirty;
     uint32_t next_inode;
+    uint64_t base_offset;
     uint64_t next_data_offset;
     uint32_t record_count;
     trist::storage::BlockDevice* device;
@@ -104,7 +106,7 @@ struct Volume {
 
 // Block device binding, formatting, mount & flush lifecycle
 Status bind_device(Volume* vol, trist::storage::BlockDevice* device);
-Status format(Volume* vol, trist::storage::BlockDevice* device = nullptr);
+Status format(Volume* vol, trist::storage::BlockDevice* device = nullptr, uint64_t base_offset = 0);
 Status mount(Volume* vol, trist::storage::BlockDevice* device = nullptr);
 Status sync(Volume* vol);
 Status unmount(Volume* vol);

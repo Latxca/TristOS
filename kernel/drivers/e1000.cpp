@@ -323,6 +323,31 @@ void poll_link_status() {
     }
 }
 
+void disconnect_hardware() {
+    g_state.link_up = false;
+    if (g_state.mmio != nullptr && g_state.initialized) {
+        mmio_write32(kRegImc, 0xFFFFFFFFu);
+        mmio_write32(kRegRctl, 0u);
+        mmio_write32(kRegTctl, 0u);
+        const uint32_t ctrl = mmio_read32(kRegCtrl);
+        mmio_write32(kRegCtrl, ctrl & ~kCtrlSlu);
+    }
+    if (trist::net::is_initialized()) {
+        trist::net::set_link_up(false);
+    }
+}
+
+void reconnect_hardware() {
+    if (!g_state.initialized || g_state.mmio == nullptr) {
+        return;
+    }
+    const uint32_t ctrl = mmio_read32(kRegCtrl);
+    mmio_write32(kRegCtrl, ctrl | kCtrlSlu);
+    init_rx_ring();
+    init_tx_ring();
+    poll_link_status();
+}
+
 trist::net::MacAddress mac_address() {
     return g_state.mac;
 }

@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "fs_io.hpp"
+#include "fs.hpp"
 
 namespace trist::fsio {
 
@@ -10,6 +11,8 @@ namespace {
 
 struct OpenFileSlot {
     bool in_use = false;
+    bool backed_by_fs = false;
+    trist::fs::FileHandle* fs_handle = nullptr;
     uint32_t flags = 0;
     uint64_t position = 0;
     uint64_t file_size = 0;
@@ -18,6 +21,7 @@ struct OpenFileSlot {
 };
 
 BlockDeviceOps g_dev{};
+trist::fs::Volume* g_vol = nullptr;
 bool g_initialized = false;
 OpenFileSlot g_table[MAX_OPEN_FILES]{};
 
@@ -76,6 +80,10 @@ void init(const BlockDeviceOps& device) {
     }
 }
 
+void bind_volume(trist::fs::Volume* vol) {
+    g_vol = vol;
+}
+
 IoStatus read_block(uint64_t lba, uint8_t out_block[BLOCK_SIZE]) {
     if (!g_initialized || !out_block) {
         return IoStatus::InvalidArg;
@@ -98,7 +106,7 @@ IoStatus write_block(uint64_t lba, const uint8_t in_block[BLOCK_SIZE]) {
 
 IoStatus open(const char* path, uint32_t flags, FileHandle& out_handle) {
     out_handle = INVALID_HANDLE;
-    if (!g_initialized || !path || path[0] == '\0' || cstr_len(path) >= MAX_PATH_LEN) {
+    if (!path || path[0] == '\0' || cstr_len(path) >= MAX_PATH_LEN) {
         return IoStatus::InvalidArg;
     }
     if ((flags & (OpenRead | OpenWrite)) == 0) {
@@ -116,9 +124,37 @@ IoStatus open(const char* path, uint32_t flags, FileHandle& out_handle) {
         return IoStatus::TooManyOpen;
     }
 
+    if (g_vol != nullptr && g_vol->mounted) {
+        trist::fs::OpenFlags fs_flags = trist::fs::OpenFlags::None;
+        if (flags & OpenRead)   fs_flags = fs_flags | trist::fs::OpenFlags::Read;
+        if (flags & OpenWrite)  fs_flags = fs_flags | trist::fs::OpenFlags::Write;
+        if (flags & OpenCreate) fs_flags = fs_flags | trist::fs::OpenFlags::Create;
+        if (flags & OpenAppend) fs_flags = fs_flags | trist::fs::OpenFlags::Append;
+        if (flags & OpenTrunc)  fs_flags = fs_flags | trist::fs::OpenFlags::Truncate;
+
+        trist::fs::FileHandle* fh = nullptr;
+        trist::fs::Status st = trist::fs::open(g_vol, path, fs_flags, &fh);
+        if (st != trist::fs::Status::Ok) {
+            return (st == trist::fs::Status::NotFound) ? IoStatus::NotFound : IoStatus::IoError;
+        }
+        OpenFileSlot& slot = g_table[free_idx];
+        mem_zero(&slot, sizeof(slot));
+        slot.in_use = true;
+        slot.backed_by_fs = true;
+        slot.fs_handle = fh;
+        slot.flags = flags;
+        out_handle = static_cast<FileHandle>(free_idx);
+        return IoStatus::Ok;
+    }
+
+    if (!g_initialized) {
+        return IoStatus::InvalidArg;
+    }
+
     OpenFileSlot& slot = g_table[free_idx];
     mem_zero(&slot, sizeof(slot));
     slot.in_use = true;
+    slot.backed_by_fs = false;
     slot.flags = flags;
     slot.base_lba = path_to_base_lba(path);
     slot.max_blocks = 64;
@@ -134,7 +170,11 @@ IoStatus close(FileHandle handle) {
     if (!slot) {
         return IoStatus::BadHandle;
     }
+    if (slot->backed_by_fs && g_vol && slot->fs_handle) {
+        (void)trist::fs::close(g_vol, slot->fs_handle);
+    }
     slot->in_use = false;
+    slot->fs_handle = nullptr;
     return IoStatus::Ok;
 }
 
@@ -143,6 +183,11 @@ IoStatus read(FileHandle handle, void* dst, size_t bytes_to_read, size_t& out_by
     OpenFileSlot* slot = get_slot(handle);
     if (!slot || !dst) {
         return IoStatus::BadHandle;
+    }
+    if (slot->backed_by_fs && g_vol && slot->fs_handle) {
+        const trist::fs::Status st = trist::fs::read(g_vol, slot->fs_handle, bytes_to_read, dst, &out_bytes_read);
+        if (st != trist::fs::Status::Ok) return IoStatus::IoError;
+        return (bytes_to_read > 0 && out_bytes_read == 0) ? IoStatus::EndOfFile : IoStatus::Ok;
     }
     if ((slot->flags & OpenRead) == 0) {
         return IoStatus::InvalidArg;
@@ -190,6 +235,10 @@ IoStatus write(FileHandle handle, const void* src, size_t bytes_to_write, size_t
     OpenFileSlot* slot = get_slot(handle);
     if (!slot || !src) {
         return IoStatus::BadHandle;
+    }
+    if (slot->backed_by_fs && g_vol && slot->fs_handle) {
+        const trist::fs::Status st = trist::fs::write(g_vol, slot->fs_handle, bytes_to_write, src, &out_bytes_written);
+        return (st == trist::fs::Status::Ok) ? IoStatus::Ok : IoStatus::IoError;
     }
     if ((slot->flags & OpenWrite) == 0) {
         return IoStatus::InvalidArg;
@@ -254,6 +303,27 @@ IoStatus seek(FileHandle handle, int64_t offset, SeekOrigin origin, uint64_t& ou
         return IoStatus::BadHandle;
     }
 
+    if (slot->backed_by_fs && g_vol && slot->fs_handle) {
+        uint64_t base_pos = 0;
+        if (origin == SeekOrigin::Current) base_pos = slot->fs_handle->position;
+        else if (origin == SeekOrigin::End) {
+            base_pos = slot->fs_handle->position;
+            for (size_t i = 0; i < trist::fs::kMaxFileRecords; ++i) {
+                if (g_vol->records[i].in_use && g_vol->records[i].inode == slot->fs_handle->inode) {
+                    base_pos = g_vol->records[i].size_bytes;
+                    break;
+                }
+            }
+        }
+        const int64_t tgt = static_cast<int64_t>(base_pos) + offset;
+        if (tgt < 0) return IoStatus::InvalidArg;
+        if (trist::fs::seek(g_vol, slot->fs_handle, static_cast<uint64_t>(tgt)) != trist::fs::Status::Ok) {
+            return IoStatus::IoError;
+        }
+        out_new_pos = static_cast<uint64_t>(tgt);
+        return IoStatus::Ok;
+    }
+
     int64_t base = 0;
     switch (origin) {
         case SeekOrigin::Begin:
@@ -280,10 +350,22 @@ IoStatus seek(FileHandle handle, int64_t offset, SeekOrigin origin, uint64_t& ou
 }
 
 IoStatus stat(const char* path, FileInfo& out_info) {
-    if (!g_initialized || !path || path[0] == '\0') {
+    if (!path || path[0] == '\0') {
         return IoStatus::InvalidArg;
     }
     mem_zero(&out_info, sizeof(out_info));
+    if (g_vol != nullptr && g_vol->mounted) {
+        const trist::fs::FileRecord* rec = trist::fs::find_path(g_vol, path);
+        if (!rec) return IoStatus::NotFound;
+        out_info.size_bytes = rec->size_bytes;
+        out_info.start_block = static_cast<uint32_t>(rec->data_offset / BLOCK_SIZE);
+        out_info.block_count = static_cast<uint32_t>((rec->size_bytes + BLOCK_SIZE - 1) / BLOCK_SIZE);
+        out_info.is_directory = (rec->type == trist::fs::EntryType::Directory);
+        return IoStatus::Ok;
+    }
+    if (!g_initialized) {
+        return IoStatus::InvalidArg;
+    }
     out_info.start_block = static_cast<uint32_t>(path_to_base_lba(path));
     out_info.block_count = 64;
     out_info.size_bytes = static_cast<uint64_t>(out_info.block_count) * BLOCK_SIZE;

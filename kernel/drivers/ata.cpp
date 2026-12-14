@@ -130,6 +130,7 @@ public:
             outb(static_cast<uint16_t>(io_base_ + 7), kCmdReadSectors);
 
             for (uint32_t s = 0; s < batch; ++s) {
+                io_wait(ctrl_port_);
                 uint8_t st = 0;
                 if (!wait_drq_or_err(io_base_, &st)) {
                     return trist::storage::Status::IoError;
@@ -169,6 +170,7 @@ public:
             outb(static_cast<uint16_t>(io_base_ + 7), kCmdWriteSectors);
 
             for (uint32_t s = 0; s < batch; ++s) {
+                io_wait(ctrl_port_);
                 uint8_t st = 0;
                 if (!wait_drq_or_err(io_base_, &st)) {
                     return trist::storage::Status::IoError;

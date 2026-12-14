@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
 
 #include "shell.hpp"
+#include "arch/x86_64/idt.hpp"
+#include "audio.hpp"
+#include "clock.hpp"
+#include "net.hpp"
+#include "pmm.hpp"
+#include "processes.hpp"
+#include "services.hpp"
+#include "storage.hpp"
+#include "video.hpp"
 
 namespace trist::shell {
 
@@ -416,21 +425,13 @@ void cmd_rmdir(const char* target_arg) {
         return;
     }
 
-    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
-        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].parent_inode == rec->inode) {
-            out_line("The directory is not empty.");
-            return;
-        }
-    }
-
-    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
-        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].inode == rec->inode) {
-            g_ctx.volume->records[i].in_use = false;
-            if (g_ctx.volume->record_count > 0) --g_ctx.volume->record_count;
-            g_ctx.volume->dirty = true;
-            fs::sync(g_ctx.volume);
-            return;
-        }
+    fs::Status st = fs::delete_entry(g_ctx.volume, full_path);
+    if (st == fs::Status::NotFound) {
+        out_line("The system cannot find the file specified.");
+    } else if (st == fs::Status::AccessDenied) {
+        out_line("The directory is not empty or access is denied.");
+    } else if (st == fs::Status::Ok) {
+        fs::sync(g_ctx.volume);
     }
 }
 
@@ -493,14 +494,11 @@ void cmd_del(const char* target_arg) {
         return;
     }
 
-    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
-        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].inode == rec->inode) {
-            g_ctx.volume->records[i].in_use = false;
-            if (g_ctx.volume->record_count > 0) --g_ctx.volume->record_count;
-            g_ctx.volume->dirty = true;
-            fs::sync(g_ctx.volume);
-            return;
-        }
+    fs::Status st = fs::delete_entry(g_ctx.volume, full_path);
+    if (st == fs::Status::AccessDenied) {
+        out_line("Access is denied (system-sealed file).");
+    } else if (st == fs::Status::Ok) {
+        fs::sync(g_ctx.volume);
     }
 }
 
@@ -574,13 +572,13 @@ void cmd_rename(const char* src_arg, const char* new_name) {
         return;
     }
 
-    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
-        if (g_ctx.volume->records[i].in_use && g_ctx.volume->records[i].inode == rec->inode) {
-            str_copy(g_ctx.volume->records[i].name, fs::kMaxNameLen, new_name);
-            g_ctx.volume->dirty = true;
-            fs::sync(g_ctx.volume);
-            return;
-        }
+    fs::Status st = fs::rename_entry(g_ctx.volume, src_path, new_name);
+    if (st == fs::Status::AlreadyExists) {
+        out_line("A duplicate file name exists.");
+    } else if (st == fs::Status::AccessDenied) {
+        out_line("Access is denied.");
+    } else if (st == fs::Status::Ok) {
+        fs::sync(g_ctx.volume);
     }
 }
 
@@ -634,9 +632,21 @@ void print_help() {
     out_line("  SET / PATH          Display or set environment variables");
     out_line("  VER / VOL / LICENSE Display OS version, volume label, or license");
     out_line("  WHOAMI / HOSTNAME   Display active user and computer name");
-    out_line("  SYSTEMINFO / TASKLIST / TASKMGR / CHKDSK");
-    out_line("  START / RUN <app>   Invoke a .texe binary");
+    out_line("  SYSTEMINFO / TASKLIST / TASKMGR / SERVICES / EVENTS / CHKDSK / MEM / LSBLK / SYNC");
+    out_line("  EXPLORER / DESKTOP / SYSTEMUI / CONTROLPANEL / BACKUP / CALENDAR / CONTACTS");
+    out_line("  IPCONFIG / DHCP / PING / NSLOOKUP / SNTP / HTTP / NETSAFETY");
+    out_line("  EDIT / CALC / BROWSER / CERTMGR / TELEPHONE / CODECTEST / BEEP / CLIP / UPTIME");
+    out_line("  INSTALL / SETUP     Launch TristOS Drive Installer & Updater (Lite Mode)");
+    out_line("  LOCK                Lock workstation");
+    out_line("  START / RUN <app>   Invoke a .texe binary (including Ring 3)");
     out_line("  EXIT / SHUTDOWN     Exit tristcmd or power off");
+}
+
+uint32_t parse_u32_simple(const char* s, uint32_t fallback) {
+    if (!s || s[0] < '0' || s[0] > '9') return fallback;
+    uint32_t v = 0;
+    for (size_t i = 0; s[i] >= '0' && s[i] <= '9'; ++i) v = v * 10 + static_cast<uint32_t>(s[i] - '0');
+    return v;
 }
 
 } // namespace
@@ -724,11 +734,139 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         out_line(" Volume Serial Number is 5452-5354");
     } else if (str_eq_ci(cmd, "ver")) {
         if (g_ctx.on_version) g_ctx.on_version();
-        else out_line("TristOS [Version 3.6.0]");
+        else out_line("TristOS [Version 4.0.0]");
     } else if (str_eq_ci(cmd, "license")) {
         if (g_ctx.on_license) g_ctx.on_license();
     } else if (str_eq_ci(cmd, "date") || str_eq_ci(cmd, "time")) {
-        out_line("System date/time is maintained by the RTC and top-right status clock.");
+        const auto& dt = clock::now();
+        out("RTC: ");
+        out_u64(dt.year); out("-");
+        if (dt.month < 10) out("0"); out_u64(dt.month); out("-");
+        if (dt.day < 10) out("0"); out_u64(dt.day); out(" ");
+        if (dt.hour < 10) out("0"); out_u64(dt.hour); out(":");
+        if (dt.minute < 10) out("0"); out_u64(dt.minute); out(":");
+        if (dt.second < 10) out("0"); out_u64(dt.second); out_line("");
+    } else if (str_eq_ci(cmd, "uptime")) {
+        out("Uptime: "); out_u64(clock::uptime_ms()); out_line(" ms");
+    } else if (str_eq_ci(cmd, "mem")) {
+        out("Total RAM: "); out_u64(pmm::total_memory_bytes() / (1024 * 1024)); out_line(" MiB");
+        out("Free 4K frames: "); out_u64(pmm::free_frame_count());
+        out(" ("); out_u64((pmm::free_frame_count() * 4) / 1024); out_line(" MiB)");
+        out("Used 4K frames: "); out_u64(pmm::used_frame_count()); out_line("");
+    } else if (str_eq_ci(cmd, "lsblk")) {
+        const size_t n = storage::device_count();
+        out("Block devices: "); out_u64(n); out_line("");
+        for (size_t i = 0; i < n; ++i) {
+            const auto* d = storage::get_device_by_index(i);
+            if (d) {
+                out("  "); out(d->info().name);
+                out("  sectors="); out_u64(d->info().block_count);
+                out("  size="); out_u64(d->info().total_bytes() / 1024); out_line(" KiB");
+            }
+        }
+    } else if (str_eq_ci(cmd, "sync")) {
+        if (g_ctx.volume && g_ctx.volume->mounted) {
+            out("Sync T: -> ");
+            out_line(fs::status_to_string(fs::sync(g_ctx.volume)));
+        }
+    } else if (str_eq_ci(cmd, "ipconfig")) {
+        net::show_status();
+    } else if (str_eq_ci(cmd, "netsafety")) {
+        const auto& ns = net::safety_status();
+        if (argc <= 1 || str_eq_ci(argv[1], "status")) {
+            out("Network Safety: ");
+            out_line(ns.tripped_disconnected ? "DISCONNECTED (THREAT TRIPPED)" : (ns.enabled ? "ARMED" : "DISABLED"));
+            out("  Last threat: "); out_line(net::threat_kind_name(ns.last_threat));
+            if (ns.tripped_disconnected) {
+                char ip_s[20];
+                net::format_ipv4(ns.suspect_ip, ip_s, sizeof(ip_s));
+                out("  Suspect IP:  "); out_line(ip_s);
+            }
+            out("  Rates/sec:   rx="); out_u64(ns.rx_per_sec);
+            out(" syn="); out_u64(ns.syn_per_sec);
+            out(" icmp="); out_u64(ns.icmp_per_sec);
+            out(" udp="); out_u64(ns.udp_per_sec);
+            out(" ports="); out_u64(ns.unique_ports_window); out_line("");
+            out("  Incidents:   "); out_u64(ns.total_incidents); out_line("");
+        } else if (str_eq_ci(argv[1], "on")) {
+            net::set_safety_enabled(true);
+            out_line("Network Safety auto-disconnect enabled.");
+        } else if (str_eq_ci(argv[1], "off")) {
+            net::set_safety_enabled(false);
+            out_line("Network Safety auto-disconnect disabled.");
+        } else if (str_eq_ci(argv[1], "reconnect")) {
+            out_line(net::reconnect_after_safety() ? "NIC reconnected." : "Safety lockout cleared (NIC link down/absent).");
+        } else if (str_eq_ci(argv[1], "test-ddos")) {
+            net::trigger_safety_test(false);
+        } else if (str_eq_ci(argv[1], "test-worm")) {
+            net::trigger_safety_test(true);
+        } else {
+            out_line("Usage: NETSAFETY [status | on | off | reconnect | test-ddos | test-worm]");
+        }
+    } else if (str_eq_ci(cmd, "dhcp")) {
+        out_line(net::dhcp_discover(2000) ? "DHCP lease acquired." : "DHCP failed or no link.");
+        net::show_status();
+    } else if (str_eq_ci(cmd, "ping")) {
+        if (argc < 2) {
+            out_line("Usage: PING <ip|hostname>");
+        } else {
+            net::Ipv4Address ip{};
+            if (!net::resolve_dns_a(argv[1], &ip)) {
+                out_line("Ping request could not find host.");
+            } else {
+                char ip_s[20];
+                net::format_ipv4(ip, ip_s, sizeof(ip_s));
+                out("Pinging "); out(ip_s); out_line(" with 8 bytes of data:");
+                for (uint16_t seq = 1; seq <= 4; ++seq) {
+                    uint32_t rtt = 0;
+                    if (net::ping(ip, seq, 1000, &rtt)) {
+                        out("Reply from "); out(ip_s); out(": time="); out_u64(rtt); out_line("ms");
+                    } else {
+                        out_line("Request timed out.");
+                    }
+                }
+            }
+        }
+    } else if (str_eq_ci(cmd, "nslookup")) {
+        if (argc < 2) out_line("Usage: NSLOOKUP <hostname>");
+        else {
+            net::Ipv4Address ip{};
+            if (net::resolve_dns_a(argv[1], &ip)) {
+                char ip_s[20];
+                net::format_ipv4(ip, ip_s, sizeof(ip_s));
+                out(argv[1]); out(" -> "); out_line(ip_s);
+            } else {
+                out_line("DNS query failed.");
+            }
+        }
+    } else if (str_eq_ci(cmd, "sntp")) {
+        net::Ipv4Address srv{{216, 239, 35, 0}}; // time.google.com
+        if (argc > 1) (void)net::resolve_dns_a(argv[1], &srv);
+        uint64_t ts = 0;
+        if (net::sntp_query_unix_time(srv, &ts)) {
+            clock::set_from_unix_timestamp(ts);
+            out("RTC synchronized to Unix epoch "); out_u64(ts); out_line("");
+        } else {
+            out_line("SNTP time sync failed or offline.");
+        }
+    } else if (str_eq_ci(cmd, "http")) {
+        try_invoke_app("webbrowser.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "edit")) {
+        try_invoke_app("texteditor.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "certmgr")) {
+        try_invoke_app("certmgr.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "telephone")) {
+        try_invoke_app("telephone.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "lock")) {
+        try_invoke_app("locksystem.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "install") || str_eq_ci(cmd, "setup")) {
+        try_invoke_app("setup.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "codectest")) {
+        video::run_codec_self_test();
+    } else if (str_eq_ci(cmd, "beep")) {
+        const uint16_t freq = static_cast<uint16_t>(argc > 1 ? parse_u32_simple(argv[1], 880) : 880);
+        const uint16_t ms = static_cast<uint16_t>(argc > 2 ? parse_u32_simple(argv[2], 120) : 120);
+        (void)audio::play_tone(freq, ms);
     } else if (str_eq_ci(cmd, "whoami")) {
         out("tristos\\");
         out_line(g_ctx.active_username ? g_ctx.active_username : "Administrator");
@@ -784,8 +922,49 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         }
     } else if (str_eq_ci(cmd, "systeminfo") || str_eq_ci(cmd, "tasklist") || str_eq_ci(cmd, "taskmgr")) {
         if (g_ctx.on_taskmgr) g_ctx.on_taskmgr();
-    } else if (str_eq_ci(cmd, "explorer")) {
+    } else if (str_eq_ci(cmd, "services") || str_eq_ci(cmd, "service")) {
+        auto* stbl = trist::service_table();
+        if (argc <= 1 || str_eq_ci(argv[1], "list")) {
+            processes::show_background(stbl);
+        } else if (argc >= 3 && str_eq_ci(argv[1], "start")) {
+            out_line(processes::start_service(stbl, argv[2]) ? "Service started." : "Service not found.");
+        } else if (argc >= 3 && str_eq_ci(argv[1], "stop")) {
+            out_line(processes::stop_service(stbl, argv[2]) ? "Service stopped." : "Cannot stop protected or unknown service.");
+        } else if (argc >= 3 && str_eq_ci(argv[1], "restart")) {
+            out_line(processes::restart_service(stbl, argv[2]) ? "Service restarted." : "Service not found.");
+        } else {
+            out_line("Usage: SERVICES [list | start <name> | stop <name> | restart <name>]");
+        }
+    } else if (str_eq_ci(cmd, "events")) {
+        const size_t n = services::event_count();
+        out("Event log ("); out_u64(n); out_line(" entries):");
+        for (size_t i = 0; i < n; ++i) {
+            const auto* e = services::get_event(i);
+            if (!e) continue;
+            out("  ["); out(services::severity_label(e->severity)); out("] ");
+            out(e->source); out(": "); out_line(e->message);
+        }
+    } else if (str_eq_ci(cmd, "clip")) {
+        if (argc > 1) {
+            services::set_clipboard(argv[1]);
+            out_line("Clipboard updated.");
+        } else {
+            out("Clipboard: "); out_line(services::get_clipboard());
+        }
+    } else if (str_eq_ci(cmd, "explorer") || str_eq_ci(cmd, "desktop")) {
         if (g_ctx.on_explorer) g_ctx.on_explorer();
+    } else if (str_eq_ci(cmd, "systemui")) {
+        try_invoke_app("systemui.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "controlpanel")) {
+        try_invoke_app("controlpanel.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "eventviewer")) {
+        try_invoke_app("eventviewer.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "backup")) {
+        try_invoke_app("backup.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "calendar")) {
+        try_invoke_app("calendar.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "contacts")) {
+        try_invoke_app("contacts.texe", 0, nullptr);
     } else if (str_eq_ci(cmd, "settings")) {
         if (g_ctx.on_settings) g_ctx.on_settings();
     } else if (str_eq_ci(cmd, "password")) {
@@ -849,7 +1028,7 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
 }
 
 void run() {
-    out_line("TristOS [Version 3.6.0]");
+    out_line("TristOS [Version 4.0.0]");
     out_line("(C) Copyright 2026 Aaron Sumler.");
     out_line("");
 

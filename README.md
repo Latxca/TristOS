@@ -1,14 +1,21 @@
-# TristOS 3.9
+# TristOS 4.0
 
-TristOS is a freestanding x86-64 operating-system project written primarily in C++17, with NASM boot and architecture code.
+TristOS is a freestanding x86-64 operating-system project written primarily in C++17, with NASM boot and architecture code, optional `#![no_std]` Rust codec/X.509 modules, and C# SDK tooling.
 
 **Copyright (c) 2026 Aaron Sumler**  
 **License:** TristOS Proprietary Source-Available License  
 See [`LICENSE`](LICENSE) for the complete terms.
 
-## What is new in 3.9
+## What is new in 4.0
 
-TristOS 3.9 is the application and platform foundation release. It adds:
+TristOS 4.0 adds real hardware/OS subsystems, an interactive desktop shell, a Lite Mode USB/DVD installer & upgrader, and automated Network Safety:
+
+- **Network Safety (Anti-DDoS & Anti-Worm Auto-Disconnect)**: Per-second packet/SYN/ICMP/UDP/ARP flood detection, port-sweep & SMB/exploit payload inspection, immediate `e1000` hardware link/RX/TX disconnect, `eventlogd` security alerts, and manual `NETSAFETY reconnect`.
+- **Lite Mode USB/DVD Installer & Updater (`setup.texe`)**: Booting from ISO/DVD/USB enters Lite Mode to fresh-install TristOS onto an internal HDD/SSD (MBR + Stage 2 + Kernel at LBA `0..400`, `T:` at LBA `512+`), upgrade existing installations while preserving `users.db` and `/Users/*`, or run a RAMDisk Live Desktop.
+- **`tristexplorer.texe` Desktop, Taskbar, Window Manager & File Explorer**: Multi-window VGA TUI compositor with Start Menu, taskbar tabs, live `T:` file manager, and UIs for Control Panel, Task Manager, Event Viewer, Defender, Backup, Calendar, Contacts, Calculator, and System UI.
+- **36 Cooperative Background Services**: Including `clockd`, `netd`, `eventlogd`, `defenderd`, `indexerd`, `storaged`, `notifd`, `clipboardd`, `windowd`, and `sessiond`.
+- **x86-64 GDT/TSS, IDT, PIC/PIT 100 Hz, PMM, VM & Ring 3 `.texe` Syscalls (`int 0x80`)**.
+- **PCI, ATA PIO Disk, Serial COM1, PS/2 Keyboard IRQ1, PC Speaker, and Intel `e1000` + ARP/IPv4/ICMP/UDP/DHCP/DNS/SNTP/TCP/HTTP**.
 
 - A reusable `trist::shell` command interface and `trist::invoker` Texe application registry.
 - A browser subsystem with HTTPS URL detection, certificate-trust checks, CSS rule preview, and sandboxed JavaScript execution boundaries.
@@ -171,7 +178,7 @@ VER LICENSE TIME EXIT
 
 ## Current limitations
 
-TristOS 3.9 is a freestanding development release, not a production operating system. The following areas still require hardware-specific or persistent implementations:
+TristOS 4.0 is a freestanding development release, not a production operating system. The following areas still require hardware-specific or persistent implementations:
 
 - Full Ring 3 launch, syscall entry, interrupt/exception recovery, and process scheduling.
 - Persistent filesystem journaling, complete Microsoft NTFS compatibility, and durable ACL storage.

@@ -7,8 +7,8 @@ Security updates and kernel/subsystem patches are provided for the active develo
 | Version / Branch | Architecture | Supported |
 | :--- | :--- | :--- |
 | `main` (Active Development) | x86-64 (Intel / AMD) | :white_check_mark: |
-| Latest Release (`v3.9`) | x86-64 (Intel / AMD) | :white_check_mark: |
-| Older Pre-releases / Legacy | All | :x: |
+| Latest Release (`v4.0`) | x86-64 (Intel / AMD) | :white_check_mark: |
+| `v3.9` and Older Releases / Legacy | All | :x: |
 
 ---
 
@@ -17,14 +17,18 @@ Security updates and kernel/subsystem patches are provided for the active develo
 Because **TristOS** separates Ring 0 kernel execution from Ring 3 user-mode applications, security reports are prioritized based on boundary impact:
 
 ### In Scope
-* **Kernel & Ring 0 Isolation (`T:\TristOS\System504\`):** Privilege escalation from Ring 3 to Ring 0, arbitrary kernel memory read/write, syscall pointer/bounds validation bypasses, and kernel panics triggered by unprivileged user-mode code.
-* **Executable Loaders (`.texe` and `.exe`):** Buffer overflows, integer overflows, or malformed header parsing bugs in the native `.texe` loader or the `.exe` compatibility subsystem.
-* **Filesystem & Access Control (`T:\`):** Bypasses of directory ownership or ACL restrictions (such as unprivileged writes to `T:\TristOS\System504\`, `T:\TristOS\Config\`, or another user's `T:\Users\<Username>\` profile).
-* **Core System Services & Drivers (`T:\TristOS\Drivers\`):** Vulnerabilities in bundled system services or kernel-mode drivers.
+* **Kernel & Ring 0 Isolation (`T:\TristOS\System504\`):** Privilege escalation from Ring 3 to Ring 0, arbitrary kernel memory read/write, `int 0x80` syscall pointer/bounds validation (`is_user_range_valid`) bypasses, per-process PML4 isolation leaks, and kernel panics triggered by unprivileged user-mode code.
+* **Network Safety (Anti-DDoS & Anti-Worm Auto-Disconnect):** Bypasses of per-second flood thresholds (packet, SYN, ICMP, UDP, ARP), port-sweep / exploit-payload / SMB-worm detection, or failures to sever `e1000` RX/TX link state and lock out traffic when tripped.
+* **Executable Loaders (`.texe` and `.exe`):** Buffer overflows, integer overflows, malformed header parsing bugs, or signature-verification bypasses in the native `.texe` loader (`texe.cpp` / `invoker.cpp`) or `.exe` compatibility metadata.
+* **Certificate & Crypto Parsing (`certmgr.texe` / `trist_codecs` / ChaCha20 / SHA-256):** Out-of-bounds reads or crashes in ASN.1 DER / X.509 parsing, PEM decoding, or trust-store validation.
+* **Filesystem, Integrity & Access Control (`T:\`):** Bypasses of directory ownership, `system_sealed` protections, integrity-signature verification, or unauthorized writes to `T:\TristOS\System504\`, `T:\TristOS\Config\`, or another user's `T:\Users\<Username>\` profile (including `users.db`).
+* **Installer, Boot & Privacy Controls (`setup.texe` / UEFI / Settings):** Unintended internal-drive modification in Lite Mode without explicit user confirmation, UEFI Secure Boot image-policy bypasses, or camera/microphone privacy cutoff bypasses.
+* **Core System Services & Drivers (`T:\TristOS\Drivers\`):** Vulnerabilities in bundled system services (`defenderd`, `firewalld`, `securityd`, `eventlogd`, `netd`, etc.) or kernel-mode drivers (`e1000`, `ata`, `pci`, `keyboard`, `serial`).
 
 ### Out of Scope
-* Standard Ring 3 application crashes (e.g., null pointer dereference or segmentation fault inside a user-mode `.texe` or `.exe` app) that are properly caught and terminated by the kernel without affecting system stability or other processes.
-* Issues requiring physical hardware access or administrative (`Administrators` / `TristOS_TrustedKernel`) privileges already obtained.
+* Standard Ring 3 application crashes (e.g., null pointer dereference or page/protection fault inside a user-mode `.texe` app) that are properly caught by the IDT fault handler and terminated without affecting the kernel or other processes.
+* Expected network disconnection caused by Network Safety tripping under high-rate traffic or `NETSAFETY test-ddos` / `NETSAFETY test-worm` diagnostics.
+* Issues requiring physical hardware access or administrative (`admins` / `TristOS_TrustedKernel`) privileges already obtained.
 * Third-party `.exe` binaries run under the compatibility layer where the bug originates in the third-party software rather than TristOS.
 
 ---

@@ -43,6 +43,8 @@ struct Config {
 Status init(const Config& config);
 bool is_initialized();
 void poll_link_status();
+void disconnect_hardware();
+void reconnect_hardware();
 
 trist::net::MacAddress mac_address();
 bool link_up();

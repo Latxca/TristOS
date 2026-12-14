@@ -7,6 +7,7 @@
 #include "drivers/e1000.hpp"
 #include "drivers/pci.hpp"
 #include "kernel.hpp"
+#include "services.hpp"
 
 namespace trist::net {
 namespace {
@@ -58,6 +59,23 @@ struct TcpSession {
     size_t rx_cap = 0;
     size_t rx_len = 0;
 } g_tcp{};
+
+// Network Safety (Anti-DDoS / Anti-Worm auto-disconnect)
+inline constexpr uint32_t kSafetyMaxRxPerSec       = 250;
+inline constexpr uint32_t kSafetyMaxIcmpPerSec     = 40;
+inline constexpr uint32_t kSafetyMaxSynPerSec      = 30;
+inline constexpr uint32_t kSafetyMaxUdpPerSec      = 80;
+inline constexpr uint32_t kSafetyMaxArpPerSec      = 50;
+inline constexpr uint32_t kSafetyMaxUniquePorts    = 12;
+inline constexpr size_t   kTrackedPortCap          = 16;
+
+struct SafetyTracker {
+    SafetyStatus status{true, false, ThreatKind::None, {{0, 0, 0, 0}}, 0, 0, 0, 0, 0, 0, 0};
+    uint64_t window_start_ms = 0;
+    uint32_t arp_per_sec = 0;
+    uint16_t probed_ports[kTrackedPortCap]{};
+    uint32_t probed_count = 0;
+} g_safety{};
 
 void zero_bytes(void* dst, size_t count) {
     auto* d = static_cast<uint8_t*>(dst);
@@ -169,11 +187,155 @@ Ipv4Address next_hop_for(Ipv4Address dst_ip) {
 
 Status transmit_raw_frame(const uint8_t* frame, size_t len) {
     if (!g_initialized) return Status::NotInitialized;
-    if (!g_config.link_up) return Status::LinkDown;
+    if (g_safety.status.tripped_disconnected || !g_config.link_up) return Status::LinkDown;
     if (frame == nullptr || len == 0 || len > kMaxFrameBytes) return Status::InvalidArg;
     if (g_ops.transmit == nullptr) return Status::TransmitFailed;
     if (!g_ops.transmit(g_ops.ctx, frame, len)) return Status::TransmitFailed;
     return Status::Ok;
+}
+
+void trip_network_safety(ThreatKind reason, Ipv4Address suspect) {
+    if (g_safety.status.tripped_disconnected) return;
+    g_safety.status.tripped_disconnected = true;
+    g_safety.status.last_threat = reason;
+    g_safety.status.suspect_ip = suspect;
+    g_safety.status.tripped_at_ms = trist::arch::x86_64::uptime_ms_from_pit();
+    ++g_safety.status.total_incidents;
+
+    // Immediately sever hardware NIC link & mask RX/TX
+    drivers::e1000::disconnect_hardware();
+    g_config.link_up = false;
+
+    auto* sec = trist::security_state();
+    if (sec) {
+        ++sec->firewall_blocked_count;
+    }
+
+    services::log_event("net_safety", services::EventSeverity::Security, threat_kind_name(reason));
+    services::push_notification("NETWORK DISCONNECTED", threat_kind_name(reason));
+    console_write("[NET_SAFETY] ALERT: ");
+    console_write(threat_kind_name(reason));
+    console_write_line(" detected! Network interface disconnected for safety.");
+}
+
+void safety_rotate_window_if_needed() {
+    const uint64_t now = trist::arch::x86_64::uptime_ms_from_pit();
+    if (g_safety.window_start_ms == 0 || (now - g_safety.window_start_ms) >= 1000ULL) {
+        g_safety.window_start_ms = now;
+        g_safety.status.rx_per_sec = 0;
+        g_safety.status.syn_per_sec = 0;
+        g_safety.status.icmp_per_sec = 0;
+        g_safety.status.udp_per_sec = 0;
+        g_safety.status.unique_ports_window = 0;
+        g_safety.arp_per_sec = 0;
+        g_safety.probed_count = 0;
+    }
+}
+
+bool is_worm_target_port(uint16_t port) {
+    return port == 135u || port == 139u || port == 445u || port == 1433u ||
+           port == 3389u || port == 4444u || port == 31337u;
+}
+
+bool has_nop_sled_or_exploit(const uint8_t* payload, size_t len) {
+    if (!payload || len < 16) return false;
+    size_t run = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (payload[i] == 0x90u) {
+            if (++run >= 16) return true;
+        } else {
+            run = 0;
+        }
+    }
+    return false;
+}
+
+void safety_record_port_probe(uint16_t port, Ipv4Address src_ip) {
+    for (uint32_t i = 0; i < g_safety.probed_count; ++i) {
+        if (g_safety.probed_ports[i] == port) return;
+    }
+    if (g_safety.probed_count < kTrackedPortCap) {
+        g_safety.probed_ports[g_safety.probed_count++] = port;
+    }
+    g_safety.status.unique_ports_window = g_safety.probed_count;
+    if (g_safety.probed_count >= kSafetyMaxUniquePorts) {
+        trip_network_safety(ThreatKind::WormPortScan, src_ip);
+    }
+}
+
+void safety_inspect_frame(const uint8_t* frame, size_t len) {
+    if (!g_safety.status.enabled || g_safety.status.tripped_disconnected || !frame || len < kEthernetHeaderLen) {
+        return;
+    }
+    safety_rotate_window_if_needed();
+    ++g_safety.status.rx_per_sec;
+    if (g_safety.status.rx_per_sec >= kSafetyMaxRxPerSec) {
+        trip_network_safety(ThreatKind::DdosPacketFlood, {{0, 0, 0, 0}});
+        return;
+    }
+
+    const uint16_t ethertype = read_be16(frame + 12);
+    const uint8_t* payload = frame + kEthernetHeaderLen;
+    const size_t plen = len - kEthernetHeaderLen;
+
+    if (ethertype == kEtherTypeArp) {
+        ++g_safety.arp_per_sec;
+        if (g_safety.arp_per_sec >= kSafetyMaxArpPerSec) {
+            Ipv4Address sip{};
+            if (plen >= 18) copy_bytes(sip.bytes, payload + 14, 4);
+            trip_network_safety(ThreatKind::ArpSpoofFlood, sip);
+        }
+        return;
+    }
+
+    if (ethertype != kEtherTypeIpv4 || plen < kIpv4MinHeaderLen) return;
+    const size_t ihl = static_cast<size_t>(payload[0] & 0x0Fu) * 4u;
+    if (ihl < kIpv4MinHeaderLen || ihl > plen) return;
+
+    Ipv4Address src_ip{};
+    copy_bytes(src_ip.bytes, payload + 12, kIpv4AddrLen);
+    const uint8_t proto = payload[9];
+    const uint8_t* l4 = payload + ihl;
+    const size_t l4_len = plen - ihl;
+
+    if (proto == kIpProtoIcmp) {
+        ++g_safety.status.icmp_per_sec;
+        if (g_safety.status.icmp_per_sec >= kSafetyMaxIcmpPerSec) {
+            trip_network_safety(ThreatKind::DdosIcmpFlood, src_ip);
+        }
+    } else if (proto == kIpProtoUdp && l4_len >= kUdpHeaderLen) {
+        ++g_safety.status.udp_per_sec;
+        const uint16_t dport = read_be16(l4 + 2);
+        if (dport != 68u && dport != 53001u && dport != 53123u) {
+            safety_record_port_probe(dport, src_ip);
+        }
+        if (g_safety.status.udp_per_sec >= kSafetyMaxUdpPerSec) {
+            trip_network_safety(ThreatKind::DdosUdpFlood, src_ip);
+        } else if (has_nop_sled_or_exploit(l4 + kUdpHeaderLen, l4_len - kUdpHeaderLen)) {
+            trip_network_safety(ThreatKind::WormExploitPayload, src_ip);
+        }
+    } else if (proto == kIpProtoTcp && l4_len >= kTcpMinHeaderLen) {
+        const uint16_t dport = read_be16(l4 + 2);
+        const uint8_t flags = l4[13];
+        if ((flags & kTcpFlagSyn) != 0 && (flags & kTcpFlagAck) == 0) {
+            ++g_safety.status.syn_per_sec;
+            if (is_worm_target_port(dport)) {
+                trip_network_safety(ThreatKind::WormExploitPayload, src_ip);
+                return;
+            }
+            safety_record_port_probe(dport, src_ip);
+            if (g_safety.status.syn_per_sec >= kSafetyMaxSynPerSec) {
+                trip_network_safety(ThreatKind::DdosSynFlood, src_ip);
+                return;
+            }
+        }
+        const size_t doff = static_cast<size_t>((l4[12] >> 4) & 0xFu) * 4u;
+        if (doff >= kTcpMinHeaderLen && doff < l4_len) {
+            if (has_nop_sled_or_exploit(l4 + doff, l4_len - doff)) {
+                trip_network_safety(ThreatKind::WormExploitPayload, src_ip);
+            }
+        }
+    }
 }
 
 void write_ethernet_header(uint8_t* dst, MacAddress dst_mac, MacAddress src_mac, uint16_t ethertype) {
@@ -446,6 +608,9 @@ void handle_ipv4_frame(const uint8_t* ip, size_t len) {
 
 void process_ethernet_frame(const uint8_t* frame, size_t len) {
     if (frame == nullptr || len < kEthernetHeaderLen) return;
+    safety_inspect_frame(frame, len);
+    if (g_safety.status.tripped_disconnected) return;
+
     MacAddress dst_mac{};
     copy_bytes(dst_mac.bytes, frame, kMacAddrLen);
     const uint16_t ethertype = read_be16(frame + 12);
@@ -578,6 +743,7 @@ void poll() {
     Packet* pkt = alloc_packet();
     if (pkt == nullptr) return;
     while (true) {
+        if (g_safety.status.tripped_disconnected) break;
         const size_t rx_len = g_ops.poll_receive(g_ops.ctx, pkt->data, kMaxFrameBytes);
         if (rx_len == 0) break;
         pkt->length = (rx_len > kMaxFrameBytes) ? kMaxFrameBytes : rx_len;
@@ -739,6 +905,23 @@ bool dhcp_discover(uint32_t timeout_ms) {
                 opt += olen;
             }
             if (!ip_is_zero(offered)) {
+                // Send RFC 2131 DHCPREQUEST to complete the lease handshake
+                uint8_t req[300]{};
+                req[0] = 1; req[1] = 1; req[2] = 6;
+                write_be32(req + 4, 0x54524953u);
+                write_be16(req + 10, 0x8000u);
+                copy_bytes(req + 28, g_config.mac.bytes, kMacAddrLen);
+                req[236] = 99; req[237] = 130; req[238] = 83; req[239] = 99;
+                req[240] = 53; req[241] = 1; req[242] = 3; // DHCPREQUEST
+                req[243] = 50; req[244] = 4; copy_bytes(req + 245, offered.bytes, 4);
+                req[249] = 255;
+                (void)send_udp({{255, 255, 255, 255}}, 68, 67, req, 252);
+                const uint64_t t1 = trist::arch::x86_64::uptime_ms_from_pit();
+                while ((trist::arch::x86_64::uptime_ms_from_pit() - t1) < 150) {
+                    poll();
+                    asm volatile("pause");
+                }
+
                 set_ip_config(offered, mask, gw, dns);
                 set_udp_callback(nullptr, nullptr);
                 return true;
@@ -910,7 +1093,7 @@ bool http_get(Ipv4Address server_ip,
     append_str((path && path[0]) ? path : "/");
     append_str(" HTTP/1.1\r\nHost: ");
     append_str((host_header && host_header[0]) ? host_header : "localhost");
-    append_str("\r\nUser-Agent: TristOS/3.9\r\nConnection: close\r\n\r\n");
+    append_str("\r\nUser-Agent: TristOS/4.0\r\nConnection: close\r\n\r\n");
 
     (void)send_tcp_segment(server_ip, g_tcp.local_port, port, g_tcp.seq, g_tcp.ack,
                            kTcpFlagAck | kTcpFlagPsh, reinterpret_cast<const uint8_t*>(req), rpos);
@@ -981,10 +1164,78 @@ void show_status() {
     format_ipv4(g_config.netmask, mask_s, sizeof(mask_s));
     format_ipv4(g_config.gateway, gw_s, sizeof(gw_s));
     console_write("Network: e1000 ");
-    console_write(g_config.link_up ? "[LINK UP] " : "[LINK DOWN] ");
+    if (g_safety.status.tripped_disconnected) console_write("[SAFETY DISCONNECTED] ");
+    else console_write(g_config.link_up ? "[LINK UP] " : "[LINK DOWN] ");
     console_write("IP="); console_write(ip_s);
     console_write(" Mask="); console_write(mask_s);
     console_write(" GW="); console_write_line(gw_s);
+}
+
+void set_safety_enabled(bool enabled) {
+    g_safety.status.enabled = enabled;
+}
+
+bool reconnect_after_safety() {
+    g_safety.status.tripped_disconnected = false;
+    g_safety.status.last_threat = ThreatKind::None;
+    g_safety.status.rx_per_sec = 0;
+    g_safety.status.syn_per_sec = 0;
+    g_safety.status.icmp_per_sec = 0;
+    g_safety.status.udp_per_sec = 0;
+    g_safety.status.unique_ports_window = 0;
+    g_safety.arp_per_sec = 0;
+    g_safety.probed_count = 0;
+    g_safety.window_start_ms = trist::arch::x86_64::uptime_ms_from_pit();
+    drivers::e1000::reconnect_hardware();
+    if (g_initialized) {
+        g_config.link_up = drivers::e1000::is_initialized() ? drivers::e1000::link_up() : true;
+    }
+    services::log_event("net_safety", services::EventSeverity::Info, "NIC reconnected after safety lockout");
+    return g_config.link_up;
+}
+
+const SafetyStatus& safety_status() {
+    return g_safety.status;
+}
+
+const char* threat_kind_name(ThreatKind kind) {
+    switch (kind) {
+        case ThreatKind::None:               return "None";
+        case ThreatKind::DdosPacketFlood:    return "DDoS Packet Flood";
+        case ThreatKind::DdosSynFlood:       return "DDoS TCP SYN Flood";
+        case ThreatKind::DdosIcmpFlood:      return "DDoS ICMP Flood";
+        case ThreatKind::DdosUdpFlood:       return "DDoS UDP Flood";
+        case ThreatKind::ArpSpoofFlood:      return "ARP Flood / Spoof";
+        case ThreatKind::WormPortScan:       return "Worm / Port Sweep";
+        case ThreatKind::WormExploitPayload: return "Worm Exploit / SMB Probe";
+        case ThreatKind::WormOutboundSpread: return "Worm Outbound Spread";
+        default:                             return "Unknown Threat";
+    }
+}
+
+void trigger_safety_test(bool worm_mode) {
+    uint8_t frame[64]{};
+    copy_bytes(frame, g_config.mac.bytes, kMacAddrLen);
+    write_be16(frame + 12, kEtherTypeIpv4);
+    uint8_t* ip = frame + kEthernetHeaderLen;
+    ip[0] = 0x45;
+    write_be16(ip + 2, 40);
+    ip[9] = worm_mode ? kIpProtoTcp : kIpProtoIcmp;
+    ip[12] = 192; ip[13] = 168; ip[14] = 99; ip[15] = 66; // Simulated attacker IP
+    copy_bytes(ip + 16, g_config.ip.bytes, 4);
+
+    if (worm_mode) {
+        uint8_t* tcp = ip + kIpv4MinHeaderLen;
+        write_be16(tcp + 0, 51337u);
+        write_be16(tcp + 2, 445u); // SMB worm port probe
+        tcp[12] = 0x50;
+        tcp[13] = kTcpFlagSyn;
+        safety_inspect_frame(frame, sizeof(frame));
+    } else {
+        for (uint32_t i = 0; i <= kSafetyMaxIcmpPerSec && !g_safety.status.tripped_disconnected; ++i) {
+            safety_inspect_frame(frame, sizeof(frame));
+        }
+    }
 }
 
 uint16_t htons(uint16_t val) { return static_cast<uint16_t>((val >> 8) | (val << 8)); }

@@ -117,6 +117,14 @@ Status load_from_volume(trist::fs::Volume* vol,
 // Release internal staging slot if owned_by_loader is true
 void release_image(LoadedImage* image);
 
+// Load and execute a TEXE v1 binary in an isolated Ring 3 address space
+Status execute_in_ring3(trist::fs::Volume* vol,
+                        const char* path,
+                        void* proc_table_ptr,
+                        uint32_t uid,
+                        uint32_t gid,
+                        int32_t* out_exit_code);
+
 const char* status_to_string(Status status);
 
 } // namespace trist::texe

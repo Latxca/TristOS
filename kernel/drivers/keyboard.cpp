@@ -128,9 +128,16 @@ void Keyboard::handle_scancode(uint8_t scancode) {
         if (scancode == SC_ALT_BREAK) { alt_down_ = false; return; }
         if (scancode == SC_DEL_MAKE && ctrl_down_ && alt_down_) {
             cad_requested_ = true;
+            return;
         }
+        if (scancode == 0x48) { push_char(0x11); return; } // Up arrow
+        if (scancode == 0x50) { push_char(0x12); return; } // Down arrow
+        if (scancode == 0x4B) { push_char(0x13); return; } // Left arrow
+        if (scancode == 0x4D) { push_char(0x14); return; } // Right arrow
         return;
     }
+
+    if (scancode == 0x3B) { push_char(0x15); return; } // F1
 
     if (scancode == SC_CTRL_MAKE) { ctrl_down_ = true; return; }
     if (scancode == SC_CTRL_BREAK) { ctrl_down_ = false; return; }

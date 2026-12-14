@@ -38,6 +38,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/crypto.o \
 	$(BUILD)/cursor.o \
 	$(BUILD)/fs.o \
+	$(BUILD)/installer.o \
 	$(BUILD)/invoker.o \
 	$(BUILD)/shell.o \
 	$(BUILD)/version.o \
@@ -64,6 +65,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/api.o \
 	$(BUILD)/fs_io.o \
 	$(BUILD)/uefi.o \
+	$(BUILD)/ui.o \
 	$(BUILD)/panic.o \
 	$(BUILD)/drivers/keyboard.o \
 	$(BUILD)/drivers/e1000.o \
@@ -158,6 +160,10 @@ run: $(ISO)
 run-net: $(ISO)
 	$(QEMU) -cdrom $(ISO) -m 256M -serial stdio \
 		-netdev user,id=n0 -device e1000,netdev=n0
+
+run-install: $(ISO)
+	test -f $(BUILD)/hdd.img || truncate -s 32M $(BUILD)/hdd.img
+	$(QEMU) -cdrom $(ISO) -hda $(BUILD)/hdd.img -boot d -m 256M -serial stdio
 
 run-uefi: $(ISO)
 	$(QEMU) -bios /usr/share/ovmf/OVMF.fd -cdrom $(ISO) -m 256M -serial stdio

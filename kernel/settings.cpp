@@ -3,13 +3,12 @@
 
 #include "settings.hpp"
 #include "clock.hpp"
+#include "devices.hpp"
 #include "kernel.hpp"
+#include "net.hpp"
 #include "version.hpp"
 
 namespace trist {
-
-// Declared in main.cpp
-extern int console_read_line(char* buffer, uint32_t capacity, bool echo);
 
 namespace {
 
@@ -162,9 +161,15 @@ void security_settings_menu() {
         print_bool(g_settings.firewall_enabled);
         console_write("  Defender real-time check: ");
         print_bool(g_settings.defender_realtime);
+        console_write("  Network Safety (Anti-DDoS/Worm): ");
+        print_bool(net::safety_status().enabled);
         console_write_line("  1 - Toggle Strict Secure Boot image check");
         console_write_line("  2 - Toggle Firewall policy");
         console_write_line("  3 - Toggle Defender real-time check");
+        console_write_line("  4 - Toggle camera cutoff");
+        console_write_line("  5 - Toggle microphone cutoff");
+        console_write_line("  6 - Toggle Network Safety auto-disconnect");
+        console_write_line("  7 - Reconnect NIC after safety disconnect");
         console_write_line("  0 - Back");
         console_write("security> ");
 
@@ -179,6 +184,16 @@ void security_settings_menu() {
             g_settings.firewall_enabled = !g_settings.firewall_enabled;
         } else if (str_eq(line, "3")) {
             g_settings.defender_realtime = !g_settings.defender_realtime;
+        } else if (str_eq(line, "4")) {
+            g_settings.camera_cutoff = !g_settings.camera_cutoff;
+            devices::set_camera_cutoff(g_settings.camera_cutoff);
+        } else if (str_eq(line, "5")) {
+            g_settings.microphone_cutoff = !g_settings.microphone_cutoff;
+            devices::set_microphone_cutoff(g_settings.microphone_cutoff);
+        } else if (str_eq(line, "6")) {
+            net::set_safety_enabled(!net::safety_status().enabled);
+        } else if (str_eq(line, "7")) {
+            console_write_line(net::reconnect_after_safety() ? "NIC reconnected." : "Safety lockout cleared.");
         } else {
             console_write_line("Unknown option.");
         }

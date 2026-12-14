@@ -1,43 +1,134 @@
+// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
+// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+// See LICENSE in the repository root or trist::version::license_text() for full terms.
+
 #include "kernel.hpp"
-#include "crypto.hpp"
-#include "fs.hpp"
-#include "invoker.hpp"
-#include "shell.hpp"
-#include "net.hpp"
+#include "api.hpp"
+#include "arch/x86_64/gdt.hpp"
+#include "arch/x86_64/idt.hpp"
+#include "audio.hpp"
+#include "certs.hpp"
 #include "clock.hpp"
-#include "users.hpp"
-#include "settings.hpp"
+#include "crypto.hpp"
 #include "devices.hpp"
-#include "media.hpp"
-#include "hardware.hpp"
 #include "drivers.hpp"
+#include "drivers/ata.hpp"
+#include "drivers/keyboard.hpp"
+#include "drivers/pci.hpp"
+#include "drivers/serial.hpp"
+#include "fs.hpp"
+#include "fs_io.hpp"
+#include "hardware.hpp"
+#include "installer.hpp"
+#include "invoker.hpp"
+#include "media.hpp"
+#include "net.hpp"
+#include "panic.hpp"
+#include "pcb.hpp"
+#include "pmm.hpp"
 #include "processes.hpp"
 #include "services.hpp"
+#include "settings.hpp"
+#include "shell.hpp"
+#include "storage.hpp"
 #include "telephony.hpp"
+#include "texe.hpp"
+#include "uefi.hpp"
+#include "ui.hpp"
+#include "users.hpp"
 #include "version.hpp"
+#include "video.hpp"
+
+extern "C" {
+extern uint8_t __bss_start[];
+extern uint8_t __bss_end[];
+}
 
 namespace trist {
 
-static volatile uint16_t* const video = reinterpret_cast<volatile uint16_t*>(0xb8000);
-static uint32_t cursor;
+static volatile uint16_t* const vga_text = reinterpret_cast<volatile uint16_t*>(0xb8000);
+static uint32_t cursor = 0;
+static uint8_t g_vga_attr = 0x07;
+
+static hardware::SystemInfo g_system_info;
+static processes::Table g_process_table_legacy;
+static proc::ProcessTable g_proc_table;
+static services::SecurityState g_service_state;
+static telephony::State g_telephone_state;
+static audio::State g_audio_state;
+static certs::Store g_certificate_store;
+static video::GpuState g_gpu_state;
+static fs::Volume g_volume;
+static users::UserDatabase g_user_db;
+static users::User* g_active_user = nullptr;
+
+// 2 MiB fallback RAMDisk when no ATA disk is present
+alignas(4096) static uint8_t g_ramdisk_storage[2 * 1024 * 1024];
+
+static void security_menu();
 
 static void taskbar_render() {
-    const char* bar = " Start | Explorer | Command Prompt | Settings ";
-    for (uint32_t i = 0; i < 80; ++i) video[24 * 80 + i] = 0x1720;
-    for (uint32_t i = 0; bar[i] != 0 && i < 80; ++i) video[24 * 80 + i] = static_cast<uint16_t>(0x1720 | static_cast<uint8_t>(bar[i]));
+    const char* bar = " Start | Explorer | TristCmd | Settings | Ctrl+Alt+Del: Security ";
+    for (uint32_t i = 0; i < 80; ++i) {
+        vga_text[24 * 80 + i] = 0x1720;
+    }
+    for (uint32_t i = 0; bar[i] != 0 && i < 80; ++i) {
+        vga_text[24 * 80 + i] = static_cast<uint16_t>(0x1700 | static_cast<uint8_t>(bar[i]));
+    }
+}
+
+static void scroll_up_if_needed() {
+    // Keep rows 0..23 for console, row 24 for taskbar
+    if (cursor < 80 * 24) return;
+    for (uint32_t row = 0; row < 23; ++row) {
+        for (uint32_t col = 0; col < 80; ++col) {
+            vga_text[row * 80 + col] = vga_text[(row + 1) * 80 + col];
+        }
+    }
+    const uint16_t blank = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | ' ');
+    for (uint32_t col = 0; col < 80; ++col) {
+        vga_text[23 * 80 + col] = blank;
+    }
+    cursor = 23 * 80;
+    taskbar_render();
 }
 
 void console_init() {
     cursor = 0;
-    for (uint32_t i = 0; i < 80 * 25; ++i) video[i] = 0x0720;
+    const uint16_t blank = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | ' ');
+    for (uint32_t i = 0; i < 80 * 24; ++i) {
+        vga_text[i] = blank;
+    }
     taskbar_render();
+    clock::update_screen();
+}
+
+void console_set_color(uint8_t vga_attr) {
+    g_vga_attr = vga_attr;
+    for (uint32_t i = 0; i < 80 * 24; ++i) {
+        const uint8_t ch = static_cast<uint8_t>(vga_text[i] & 0xFFu);
+        vga_text[i] = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | ch);
+    }
 }
 
 void console_write(const char* text) {
-    while (*text != 0 && cursor < 80 * 25) {
-        if (*text == '\n') cursor = ((cursor / 80) + 1) * 80;
-        else video[cursor++] = static_cast<uint16_t>(0x0700 | static_cast<uint8_t>(*text));
-        ++text;
+    if (!text) return;
+    while (*text != 0) {
+        const char c = *text++;
+        drivers::serial::write_char(c);
+        if (c == '\n') {
+            cursor = ((cursor / 80) + 1) * 80;
+            scroll_up_if_needed();
+        } else if (c == '\b') {
+            if (cursor > 0) {
+                --cursor;
+                vga_text[cursor] = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | ' ');
+            }
+        } else {
+            scroll_up_if_needed();
+            vga_text[cursor++] = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | static_cast<uint8_t>(c));
+            scroll_up_if_needed();
+        }
     }
 }
 
@@ -50,170 +141,192 @@ void console_write_hex(uint64_t value) {
     const char digits[] = "0123456789abcdef";
     char output[17];
     output[16] = 0;
-    for (int i = 15; i >= 0; --i) { output[i] = digits[value & 0xf]; value >>= 4; }
+    for (int i = 15; i >= 0; --i) {
+        output[i] = digits[value & 0xf];
+        value >>= 4;
+    }
     console_write(output);
 }
 
-static uint8_t keyboard_read() {
-    uint8_t status;
-    do { asm volatile("inb %1, %0" : "=a"(status) : "Nd"(static_cast<uint16_t>(0x64))); } while ((status & 1) == 0);
-    uint8_t scan_code;
-    asm volatile("inb %1, %0" : "=a"(scan_code) : "Nd"(static_cast<uint16_t>(0x60)));
-    return scan_code;
-}
-
-static char key_for_scan(uint8_t scan, bool shift) {
-    static const char numbers[] = "1234567890";
-    static const char top[] = "qwertyuiop";
-    static const char home[] = "asdfghjkl";
-    static const char bottom[] = "zxcvbnm";
-    if (scan >= 0x02 && scan <= 0x0b) return numbers[scan - 0x02];
-    if (scan >= 0x10 && scan <= 0x19) return top[scan - 0x10];
-    if (scan >= 0x1e && scan <= 0x26) return home[scan - 0x1e];
-    if (scan >= 0x2c && scan <= 0x32) return bottom[scan - 0x2c];
-    if (scan == 0x39) return ' ';
-    if (scan == 0x27) return shift ? ':' : ';';
-    if (scan == 0x33) return ',';
-    if (scan == 0x34) return '.';
-    if (scan == 0x35) return '/';
-    return 0;
-}
-
-void console_read_line(char* buffer, uint32_t capacity, bool echo) {
-    uint32_t length = 0;
-    bool shift = false;
-    for (;;) {
-        clock::update_screen();
-        taskbar_render();
-        uint8_t scan = keyboard_read();
-        if (scan == 0x1d) { ctrl_down = true; continue; }
-        if (scan == 0x38) { alt_down = true; continue; }
-        if (scan == 0x9d) { ctrl_down = false; continue; }
-        if (scan == 0xb8) { alt_down = false; continue; }
-        if (ctrl_down && alt_down && scan == 0x53) { security_menu(); continue; }
-        if (scan == 0x2a || scan == 0x36) { shift = true; continue; }
-        if (scan == 0xaa || scan == 0xb6) { shift = false; continue; }
-        if (scan & 0x80) continue;
-        if (scan == 0x1c) {
-            buffer[length] = 0;
-            if (echo) console_write_line("");
-            else console_write_line("");
-            return;
+void console_write_dec(uint64_t value) {
+    char buf[24];
+    size_t n = 0;
+    if (value == 0) {
+        buf[n++] = '0';
+    } else {
+        char rev[24];
+        size_t r = 0;
+        while (value > 0 && r < sizeof(rev)) {
+            rev[r++] = static_cast<char>('0' + (value % 10));
+            value /= 10;
         }
-        if (scan == 0x0e) {
-            if (length != 0) { --length; if (echo) console_write("\\b \\b"); }
+        while (r > 0) buf[n++] = rev[--r];
+    }
+    buf[n] = '\0';
+    console_write(buf);
+}
+
+static bool poll_any_input_char(char& out_c) {
+    if (drivers::keyboard().poll_char(out_c)) return true;
+    if (drivers::serial::try_read_char(out_c)) return true;
+    return false;
+}
+
+int console_read_line(char* buffer, uint32_t capacity, bool echo) {
+    if (!buffer || capacity == 0) return -1;
+    uint32_t length = 0;
+    uint64_t last_clock_ms = 0;
+    for (;;) {
+        const uint64_t now_ms = arch::x86_64::uptime_ms_from_pit();
+        processes::tick_all(&g_process_table_legacy, now_ms);
+        if (now_ms - last_clock_ms >= 500) {
+            clock::update_screen();
+            taskbar_render();
+            last_clock_ms = now_ms;
+        }
+
+        if (drivers::keyboard().consume_cad_request()) {
+            security_menu();
+            buffer[0] = '\0';
+            return -1;
+        }
+
+        char key = 0;
+        if (!poll_any_input_char(key)) {
+            asm volatile("hlt");
             continue;
         }
-        char key = key_for_scan(scan, shift);
-        if (key != 0 && length + 1 < capacity) {
+
+        if (key == '\n' || key == '\r') {
+            buffer[length] = '\0';
+            console_write_line("");
+            return static_cast<int>(length);
+        }
+        if (key == '\b' || key == 127) {
+            if (length > 0) {
+                --length;
+                if (echo) console_write("\b \b");
+            }
+            continue;
+        }
+        if (key >= 32 && key < 127 && length + 1 < capacity) {
             buffer[length++] = key;
-            char output[2] = {key, 0};
-            if (echo) console_write(output);
+            if (echo) {
+                char out[2] = {key, '\0'};
+                console_write(out);
+            } else {
+                console_write("*");
+            }
         }
     }
 }
 
-static bool command_is(const char* left, const char* right) {
-    while (*left != 0 && *left == *right) { ++left; ++right; }
-    return *left == *right;
+static void wait_any_key_impl() {
+    char ch = 0;
+    while (!poll_any_input_char(ch)) {
+        asm volatile("hlt");
+    }
+}
+
+static void power_off_impl() {
+    console_write_line("Flushing filesystem and powering off...");
+    (void)fs::sync(&g_volume);
+    // QEMU / Bochs ACPI shutdown ports
+    asm volatile("outw %0, %1" : : "a"(static_cast<uint16_t>(0x2000)), "Nd"(static_cast<uint16_t>(0x604)));
+    asm volatile("outw %0, %1" : : "a"(static_cast<uint16_t>(0x2000)), "Nd"(static_cast<uint16_t>(0xB004)));
+    for (;;) asm volatile("cli; hlt");
 }
 
 static void security_menu() {
-    console_write_line("Control-Alt-Delete");
+    console_write_line("");
+    console_write_line("=== Control-Alt-Delete Security Options ===");
     console_write_line("  l - lock workstation");
-    console_write_line("  s - sign out and stop user processes");
+    console_write_line("  s - sign out and reset session");
     console_write_line("  p - power off");
+    console_write_line("  c - cancel");
     console_write("cad> ");
     char choice[8];
-    console_read_line(choice, sizeof(choice));
+    console_read_line(choice, sizeof(choice), true);
     if (choice[0] == 'l') lock_screen();
-    else if (choice[0] == 's') console_write_line("Signed out; non-SYSTEM and non-TrustedInstaller processes stopped.");
-    else if (choice[0] == 'p') { console_write_line("Power off requested."); for (;;) asm volatile("hlt"); }
+    else if (choice[0] == 's') {
+        console_write_line("Signed out; non-SYSTEM processes terminated.");
+        lock_screen();
+    } else if (choice[0] == 'p') {
+        power_off_impl();
+    }
 }
 
 void lock_screen() {
-    console_write_line("locksystem.texe: lock screen service active");
-    console_write_line("Console input authentication is not enabled in this build.");
+    console_write_line("+---------------- locksystem.texe ----------------+");
+    if (g_active_user == nullptr) {
+        console_write_line("No active user account; session unlocked.");
+        return;
+    }
+    for (;;) {
+        console_write("Workstation locked for ");
+        console_write_line(g_active_user->display_name);
+        console_write("Enter password to unlock (or blank to switch user): ");
+        char pw[64];
+        console_read_line(pw, sizeof(pw), false);
+        if (pw[0] == '\0') {
+            console_write("Username: ");
+            char uname[24];
+            console_read_line(uname, sizeof(uname), true);
+            users::User* found = users::find(&g_user_db, uname);
+            if (!found) {
+                console_write_line("Unknown user.");
+                continue;
+            }
+            console_write("Password: ");
+            console_read_line(pw, sizeof(pw), false);
+            if (users::verify_password(found, pw)) {
+                g_active_user = found;
+                console_write("Welcome back, ");
+                console_write_line(g_active_user->display_name);
+                return;
+            }
+        } else if (users::verify_password(g_active_user, pw)) {
+            console_write_line("Unlocked.");
+            return;
+        }
+        console_write_line("Incorrect password.");
+    }
+}
+
+static void change_password() {
+    if (g_active_user == nullptr) {
+        console_write_line("No active user.");
+        return;
+    }
+    char old_pw[64], new_pw[64], confirm[64];
+    console_write("Current password: ");
+    console_read_line(old_pw, sizeof(old_pw), false);
+    if (!users::verify_password(g_active_user, old_pw)) {
+        console_write_line("Current password incorrect.");
+        return;
+    }
+    console_write("New password: ");
+    console_read_line(new_pw, sizeof(new_pw), false);
+    console_write("Confirm new password: ");
+    console_read_line(confirm, sizeof(confirm), false);
+    size_t i = 0;
+    while (new_pw[i] != '\0' && new_pw[i] == confirm[i]) ++i;
+    if (new_pw[0] == '\0' || new_pw[i] != confirm[i]) {
+        console_write_line("Passwords do not match or empty.");
+        return;
+    }
+    if (users::set_password(g_active_user, new_pw)) {
+        (void)users::save_database(&g_volume, &g_user_db);
+        console_write_line("Password updated and persisted.");
+    }
 }
 
 void explorer() {
-    console_write_line("tristexplorer.texe: TristOS file explorer");
-    console_write_line("  T:/TristOS/System504/locksystem.texe    [system app]");
-    console_write_line("  T:/TristOS/System504/tristexplorer.texe  [shell + file explorer]");
-    console_write_line("  T:/TristOS/System504/netd.texe           [background app]");
-    console_write_line("  T:/Users/<user>/Desktop                   [user profile]");
-    console_write_line("  T:/Users/<user>/Documents                [user documents]");
-    console_write_line("  T:/Users/<user>/AppData/Local            [local app data]");
-    console_write_line("  T:/Users/<user>/AppData/Roaming          [roaming profiles]");
-    console_write_line("  T:/Programs/webbrowser.texe              [browser]");
-    console_write_line("  T:/Programs/calculator.texe              [calculator]");
-    console_write_line("  T:/ProgramData/Shared                    [shared app data]");
+    ui::run_tristexplorer_shell();
 }
 
-static hardware::SystemInfo system_info;
-static processes::Table process_table;
-static services::SecurityState service_state;
-static telephony::State telephone_state;
-static bool ctrl_down;
-static bool alt_down;
-
-static void security_menu();
-void lock_screen();
 void command_prompt() {
-    console_write_line("Command Prompt (tristcmd) - type help for commands");
-    char command[64];
-    for (;;) {
-        console_write("T:\\> ");
-        console_read_line(command, sizeof(command));
-        if (command_is(command, "help")) {
-            console_write_line("help  dir  explorer  settings  password  devices  taskmgr  defender  firewall  wifi  bluetooth  browser  calc  photos  videos  time  ver  exit");
-        } else if (command_is(command, "dir")) {
-            explorer();
-        } else if (command_is(command, "explorer")) {
-            explorer();
-        } else if (command_is(command, "settings")) {
-            settings_app();
-        } else if (command_is(command, "password")) {
-            change_password();
-        } else if (command_is(command, "devices")) {
-            console_write_line("Use Settings > Devices when hardware drivers are available.");
-        } else if (command_is(command, "taskmgr")) {
-            hardware::task_manager(&system_info);
-            processes::show_background(&process_table);
-        } else if (command_is(command, "defender")) {
-            services::defender_scan(&service_state);
-        } else if (command_is(command, "firewall")) {
-            services::firewall_status(&service_state);
-        } else if (command_is(command, "wifi")) {
-            console_write_line("Saved Wi-Fi profiles are managed by wifid.texe.");
-        } else if (command_is(command, "bluetooth")) {
-            console_write_line("Remembered Bluetooth devices are managed by bluetoothd.texe.");
-        } else if (command_is(command, "telephone")) {
-            telephony::show_status(&telephone_state);
-        } else if (command_is(command, "browser")) {
-            media::browser();
-        } else if (command_is(command, "calc")) {
-            media::calculator();
-        } else if (command_is(command, "photos")) {
-            media::photos();
-        } else if (command_is(command, "videos")) {
-            media::videos();
-        } else if (command_is(command, "editor") || command_is(command, "texteditor")) {
-            media::text_editor();
-        } else if (command_is(command, "pdf") || command_is(command, "pdfviewer")) {
-            media::pdf_viewer();
-        } else if (command_is(command, "office")) {
-            media::office_suite();
-        } else if (command_is(command, "time")) {
-            console_write_line("The system clock is shown in the top-right corner.");
-        } else if (command_is(command, "ver")) {
-            console_write_line("TristOS 3.4 x64");
-        } else if (command_is(command, "exit")) {
-            return;
-        } else if (command[0] != 0) {
-            console_write_line("Command not found.");
-        }
-    }
+    shell::run();
 }
 
 static int32_t app_calculator(const invoker::InvokeArgs*) { media::calculator(); return 0; }
@@ -221,6 +334,52 @@ static int32_t app_browser(const invoker::InvokeArgs*) { media::browser(); retur
 static int32_t app_editor(const invoker::InvokeArgs*) { media::text_editor(); return 0; }
 static int32_t app_pdf(const invoker::InvokeArgs*) { media::pdf_viewer(); return 0; }
 static int32_t app_office(const invoker::InvokeArgs*) { media::office_suite(); return 0; }
+static int32_t app_camera(const invoker::InvokeArgs*) { media::camera(); return 0; }
+static int32_t app_photos(const invoker::InvokeArgs*) { media::photos(); return 0; }
+static int32_t app_videos(const invoker::InvokeArgs*) { media::videos(); return 0; }
+static int32_t app_sound(const invoker::InvokeArgs*) { audio::show_status(&g_audio_state); return 0; }
+static int32_t app_telephone(const invoker::InvokeArgs*) {
+    console_write_line("+---------------- telephone.texe ----------------+");
+    telephony::show_status(&g_telephone_state);
+    console_write("Encode text to Morse (or Enter to skip): ");
+    char msg[64];
+    console_read_line(msg, sizeof(msg));
+    if (msg[0] != '\0') {
+        char morse[256];
+        (void)telephony::encode_morse(msg, morse, sizeof(morse));
+        console_write("Morse: ");
+        console_write_line(morse);
+    }
+    return 0;
+}
+static int32_t app_certmgr(const invoker::InvokeArgs*) { certs::certmgr_ui(&g_certificate_store); return 0; }
+static int32_t app_locksystem(const invoker::InvokeArgs*) { lock_screen(); return 0; }
+static int32_t app_settings(const invoker::InvokeArgs*) { settings_app(); return 0; }
+static int32_t app_explorer(const invoker::InvokeArgs*) { ui::run_tristexplorer_shell(); return 0; }
+static int32_t app_systemui(const invoker::InvokeArgs*) { ui::run_systemui(); return 0; }
+static int32_t app_controlpanel(const invoker::InvokeArgs*) { ui::run_control_panel_ui(); return 0; }
+static int32_t app_eventviewer(const invoker::InvokeArgs*) { ui::run_event_viewer_ui(); return 0; }
+static int32_t app_backup(const invoker::InvokeArgs*) { ui::run_backup_ui(); return 0; }
+static int32_t app_calendar(const invoker::InvokeArgs*) { ui::run_calendar_ui(); return 0; }
+static int32_t app_contacts(const invoker::InvokeArgs*) { ui::run_contacts_ui(); return 0; }
+static int32_t app_taskmgr(const invoker::InvokeArgs*) { ui::run_taskmgr_ui(); return 0; }
+static int32_t app_setup(const invoker::InvokeArgs*) { installer::run_setup_wizard(); return 0; }
+static int32_t app_defender(const invoker::InvokeArgs*) {
+    services::defender_scan(&g_service_state);
+    uint32_t verified = 0, failed = 0;
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        if (g_volume.records[i].in_use) {
+            if (fs::verify_signature(&g_volume, &g_volume.records[i])) ++verified;
+            else ++failed;
+        }
+    }
+    console_write("Volume T: integrity check: ");
+    console_write_dec(verified);
+    console_write(" verified, ");
+    console_write_dec(failed);
+    console_write_line(" failed.");
+    return failed == 0 ? 0 : 1;
+}
 
 static bool invoke_texe(const char* name, uint32_t argc, const char* const* argv, int32_t* exit_code) {
     invoker::InvokeArgs args{};
@@ -232,141 +391,261 @@ static bool invoke_texe(const char* name, uint32_t argc, const char* const* argv
 }
 
 static void setup_application_ui() {
-    invoker::init();
+    invoker::init_with_volume(&g_volume);
     invoker::register_texe("calculator.texe", app_calculator);
     invoker::register_texe("webbrowser.texe", app_browser);
     invoker::register_texe("texteditor.texe", app_editor);
     invoker::register_texe("pdfviewer.texe", app_pdf);
     invoker::register_texe("office.texe", app_office);
+    invoker::register_texe("camera.texe", app_camera);
+    invoker::register_texe("photos.texe", app_photos);
+    invoker::register_texe("videos.texe", app_videos);
+    invoker::register_texe("sound.texe", app_sound);
+    invoker::register_texe("telephone.texe", app_telephone);
+    invoker::register_texe("certmgr.texe", app_certmgr);
+    invoker::register_texe("locksystem.texe", app_locksystem);
+    invoker::register_texe("settings.texe", app_settings);
+    invoker::register_texe("tristexplorer.texe", app_explorer);
+    invoker::register_texe("systemui.texe", app_systemui);
+    invoker::register_texe("controlpanel.texe", app_controlpanel);
+    invoker::register_texe("eventviewer.texe", app_eventviewer);
+    invoker::register_texe("backup.texe", app_backup);
+    invoker::register_texe("calendar.texe", app_calendar);
+    invoker::register_texe("contacts.texe", app_contacts);
+    invoker::register_texe("taskmgr.texe", app_taskmgr);
+    invoker::register_texe("setup.texe", app_setup);
+    invoker::register_texe("defender.texe", app_defender);
+
     shell::CommandContext context{};
     context.volume = &g_volume;
+    context.active_username = g_active_user ? g_active_user->name : "Administrator";
+    context.hostname = get_settings().hostname;
     context.write = console_write;
     context.write_line = console_write_line;
     context.read_line = console_read_line;
     context.clear_screen = console_init;
     context.set_color = console_set_color;
-    context.tick = []() { clock::update_screen(); taskbar_render(); };
+    context.wait_any_key = wait_any_key_impl;
+    context.tick = []() { clock::update_screen(); taskbar_render(); net::poll(); };
+    context.power_off = power_off_impl;
     context.invoke_texe = invoke_texe;
     context.on_explorer = explorer;
     context.on_settings = settings_app;
     context.on_password = change_password;
-    context.on_taskmgr = []() { hardware::task_manager(&system_info); processes::show_background(&process_table); };
-    context.on_defender = []() { services::defender_scan(&service_state); };
-    context.on_firewall = []() { services::firewall_status(&service_state); };
+    context.on_taskmgr = []() {
+        hardware::task_manager(&g_system_info);
+        console_write_line("Kernel PCB slots:");
+        for (uint32_t pid = 1; pid <= proc::kMaxProcesses; ++pid) {
+            const proc::Pcb* pcb = g_proc_table.find(pid);
+            if (pcb != nullptr) {
+                console_write("  PID "); console_write_dec(pcb->pid);
+                console_write("  "); console_write(pcb->name);
+                console_write("  CR3=0x"); console_write_hex(pcb->addr_space.cr3_phys);
+                console_write_line("");
+            }
+        }
+        processes::show_background(&g_process_table_legacy);
+    };
+    context.on_defender = []() { (void)app_defender(nullptr); };
+    context.on_firewall = []() { services::firewall_status(&g_service_state); };
+    context.on_version = []() { console_write_line(version::full_string()); };
+    context.on_license = []() { console_write_line(version::license_text()); };
     shell::init(context);
 }
 
-extern "C" void _start() __attribute__((section(".text._start"), noreturn));
-extern "C" void _start() {
+fs::Volume* active_volume() { return &g_volume; }
+proc::ProcessTable* process_table() { return &g_proc_table; }
+processes::Table* service_table() { return &g_process_table_legacy; }
+services::SecurityState* security_state() { return &g_service_state; }
+const hardware::SystemInfo* system_info() { return &g_system_info; }
+
+extern "C" void _start(uint64_t boot_info_ptr) __attribute__((section(".text._start"), noreturn));
+extern "C" void _start(uint64_t boot_info_ptr) {
+    // 1. Zero kernel .bss before touching any static global
+    for (uint8_t* p = __bss_start; p < __bss_end; ++p) {
+        *p = 0;
+    }
+
+    // 2. Early serial + VGA console + settings
+    (void)drivers::serial::init();
+    settings_init();
     console_init();
     clock::initialize();
+
     console_write("TristOS ");
     console_write_line(version::kVersion);
-    console_write_line("C++ kernel online - MIT licensed");
     console_write_line(version::kCopyright);
-    console_write_line("Executable format: .texe / version 1");
 
-    static fs::Volume g_volume;
-    fs::format(&g_volume);
-    fs::create_directory(&g_volume, fs::kRootInode, "TristOS", 0, users::kGroupAdmins);
-    fs::create_directory(&g_volume, fs::kRootInode, "Programs", 0, users::kGroupAdmins);
-    fs::create_directory(&g_volume, fs::kRootInode, "ProgramData", 0, users::kGroupAdmins);
-    fs::create_directory(&g_volume, fs::kRootInode, "Users", 0, users::kGroupAdmins);
-    const fs::FileRecord* trist_os_directory = fs::find(&g_volume, "TristOS");
-    const fs::FileRecord* programs_directory = fs::find(&g_volume, "Programs");
-    const fs::FileRecord* program_data_directory = fs::find(&g_volume, "ProgramData");
-    const fs::FileRecord* users_directory = fs::find(&g_volume, "Users");
-    if (trist_os_directory != nullptr) {
-        fs::create_directory(&g_volume, trist_os_directory->inode, "System504", 0, users::kGroupAdmins);
-        fs::create_directory(&g_volume, trist_os_directory->inode, "Drivers", 0, users::kGroupAdmins);
-        fs::create_directory(&g_volume, trist_os_directory->inode, "Config", 0, users::kGroupAdmins);
-        fs::create_directory(&g_volume, trist_os_directory->inode, "Temp", 0, users::kGroupAdmins);
-        fs::create_directory(&g_volume, trist_os_directory->inode, "Logs", 0, users::kGroupAdmins);
+    // Check optional UEFI BootInfo handed off in RDI by BOOTX64.EFI
+    if (boot_info_ptr != 0) {
+        const auto* magic_ptr = reinterpret_cast<const uint32_t*>(boot_info_ptr);
+        if (*magic_ptr == 0x54525354u) {
+            console_write_line("Boot mode: UEFI (BootInfo handoff verified)");
+        }
+    } else {
+        console_write_line("Boot mode: BIOS x64");
     }
-    const fs::FileRecord* system_directory = trist_os_directory == nullptr ? nullptr : fs::find_child(&g_volume, trist_os_directory->inode, "System504");
-    if (system_directory != nullptr) {
-        fs::create_owned(&g_volume, system_directory->inode, "locksystem.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "tristexplorer.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "netd.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "userinit.texe", 1, true, true, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "settings.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "systemui.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "defender.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "texteditor.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "pdfviewer.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "office.texe", 1, false, true, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, system_directory->inode, "telephone.texe", 1, false, true, 0, users::kGroupAdmins);
-    }
-    if (users_directory != nullptr) fs::create_owned(&g_volume, users_directory->inode, "Public", 0, true, false, 0, users::kGroupUsers);
-    if (programs_directory != nullptr) {
-        fs::create_owned(&g_volume, programs_directory->inode, "webbrowser.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, programs_directory->inode, "calculator.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, programs_directory->inode, "photos.texe", 1, false, false, 0, users::kGroupAdmins);
-        fs::create_owned(&g_volume, programs_directory->inode, "videos.texe", 1, false, false, 0, users::kGroupAdmins);
-    }
-    if (program_data_directory != nullptr) fs::create_directory(&g_volume, program_data_directory->inode, "Shared", 0, users::kGroupUsers);
-    const fs::FileRecord* signed_system = fs::find_path(&g_volume, "/TristOS/System504/locksystem.texe");
-    if (signed_system != nullptr && fs::verify_signature(&g_volume, signed_system)) console_write_line("securityd: system signature verified");
-    else console_write_line("securityd: system signature failure");
-    console_write_line("T: NTFS-compatible volume mounted");
-    console_write_line("ChaCha20-256 encrypted file support enabled");
-    console_write_line("System files are sealed with integrity signatures");
 
-    hardware::detect(&system_info);
-    hardware::show(&system_info);
+    // 3. Physical memory manager, VM, GDT/TSS, IDT/PIC/PIT, PS/2 Keyboard
+    pmm::init();
+    arch::x86_64::init_gdt_and_tss(0x90000);
+    arch::x86_64::init_interrupts();
+    drivers::keyboard().init();
+    g_proc_table.init();
+    api::init();
+
+    // 4. Hardware & Storage discovery (PCI + ATA PIO + RAMDisk)
+    drivers::pci::scan();
+    (void)storage::init();
+    const size_t ata_count = drivers::ata::probe_and_register();
+
+    // 5. Network (e1000 + ARP/IP/ICMP/UDP/DHCP/DNS/SNTP/TCP)
+    const bool nic_ok = net::probe_and_init_e1000();
+
+    // 6. Subsystem initialization
+    hardware::detect(&g_system_info);
+    hardware::show(&g_system_info);
 
     static drivers::DriverTable driver_table;
     drivers::initialize(&driver_table);
     drivers::show(&driver_table);
 
-    processes::initialize(&process_table);
-    processes::show_background(&process_table);
-    services::initialize(&service_state);
-    services::show(&service_state);
-    telephony::initialize(&telephone_state);
-    telephony::show_status(&telephone_state);
+    processes::initialize(&g_process_table_legacy);
+    services::initialize(&g_service_state);
+    audio::initialize(&g_audio_state);
+    video::initialize(&g_gpu_state);
+    certs::initialize(&g_certificate_store);
+    telephony::initialize(&g_telephone_state);
 
     static devices::DeviceState devices;
     devices::initialize(&devices);
-    devices::show_status(&devices);
 
-    static net::NetworkState network;
-    net::initialize(&network);
-    net::show_status(&network);
-    if (net::sync_time_from_internet(&network)) console_write_line("Internet time synchronization available");
-    else console_write_line("Internet time unavailable; setup will set the RTC manually.");
+    console_write("ATA disks detected: ");
+    console_write_dec(ata_count);
+    console_write_line("");
+    net::show_status();
 
-    static users::UserDatabase user_database;
-    users::initialize(&user_database);
-    if (users::first_boot(&user_database)) users::run_oobe(&user_database);
-    users::User* active_user = &user_database.accounts[1];
-    set_active_user(active_user);
-    if (users_directory != nullptr) {
-        fs::create_owned(&g_volume, users_directory->inode, active_user->name, 0, true, false, 1, users::kGroupAdmins);
-        const fs::FileRecord* home = fs::find_child(&g_volume, users_directory->inode, active_user->name);
-        if (home != nullptr) {
-            fs::create_directory(&g_volume, home->inode, "Desktop", 1, users::kGroupAdmins);
-            fs::create_directory(&g_volume, home->inode, "Documents", 1, users::kGroupAdmins);
-            fs::create_directory(&g_volume, home->inode, "Downloads", 1, users::kGroupAdmins);
-            fs::create_directory(&g_volume, home->inode, "Music", 1, users::kGroupAdmins);
-            fs::create_directory(&g_volume, home->inode, "Pictures", 1, users::kGroupAdmins);
-            fs::create_directory(&g_volume, home->inode, "Videos", 1, users::kGroupAdmins);
-            fs::create_app_data(&g_volume, home->inode, "tristexplorer.texe", 1, users::kGroupAdmins);
-            fs::create_app_data(&g_volume, home->inode, "settings.texe", 1, users::kGroupAdmins);
-            fs::create_app_data(&g_volume, home->inode, "webbrowser.texe", 1, users::kGroupAdmins);
+    if (nic_ok && net::config().link_up) {
+        uint64_t unix_ts = 0;
+        if (net::sntp_query_unix_time({{216, 239, 35, 0}}, &unix_ts, 800)) {
+            clock::set_from_unix_timestamp(unix_ts);
+            console_write_line("SNTP: system clock synchronized.");
         }
     }
-    users::show_accounts(&user_database);
-    users::show_groups();
+
+    // 7. Lite Mode (Live USB/DVD Installer & Updater) vs Installed Internal Drive Boot
+    const bool lite_mode = installer::is_lite_mode_boot();
+    users::initialize(&g_user_db);
+
+    if (lite_mode) {
+        (void)installer::run_lite_mode_wizard();
+
+        // User chose "Try TristOS in Lite Mode": mount isolated RAMDisk T: without touching HDD/SSD
+        storage::BlockDevice* ram_dev = nullptr;
+        storage::RamDiskConfig rd_cfg{};
+        rd_cfg.name = "ramdisk0";
+        rd_cfg.buffer = g_ramdisk_storage;
+        rd_cfg.buffer_size = sizeof(g_ramdisk_storage);
+        rd_cfg.block_size = storage::kDefaultSectorSize;
+        rd_cfg.flags = storage::DeviceFlags::None;
+        (void)storage::create_ram_disk(rd_cfg, &ram_dev);
+
+        (void)fs::format(&g_volume, ram_dev, 0);
+        installer::populate_system_tree(&g_volume);
+        fsio::bind_volume(&g_volume);
+        console_write_line("Lite Mode: RAMDisk T: mounted (internal drives untouched).");
+
+        users::create(&g_user_db, "liveuser", "Lite Mode User", true);
+        g_active_user = users::find(&g_user_db, "liveuser");
+        users::set_password(g_active_user, "tristos");
+        g_user_db.oobe_complete = 1;
+    } else {
+        // Installed mode: locate and mount the internal HDD/SSD containing TristOS
+        storage::BlockDevice* boot_vol_dev = nullptr;
+        installer::DriveProbe probes[installer::kMaxInstallTargets]{};
+        const size_t n_drives = installer::scan_internal_drives(probes);
+        for (size_t i = 0; i < n_drives; ++i) {
+            if (probes[i].has_tristos) {
+                boot_vol_dev = probes[i].device;
+                break;
+            }
+        }
+        if (boot_vol_dev == nullptr) {
+            boot_vol_dev = drivers::ata::primary_disk();
+        }
+        if (boot_vol_dev == nullptr) {
+            storage::RamDiskConfig rd_cfg{};
+            rd_cfg.name = "ramdisk0";
+            rd_cfg.buffer = g_ramdisk_storage;
+            rd_cfg.buffer_size = sizeof(g_ramdisk_storage);
+            rd_cfg.block_size = storage::kDefaultSectorSize;
+            rd_cfg.flags = storage::DeviceFlags::None;
+            (void)storage::create_ram_disk(rd_cfg, &boot_vol_dev);
+        }
+
+        if (fs::mount(&g_volume, boot_vol_dev) != fs::Status::Ok) {
+            (void)fs::format(&g_volume, boot_vol_dev, 0);
+            installer::populate_system_tree(&g_volume);
+            console_write_line("T: TristFS formatted and initialized.");
+        } else {
+            console_write_line("T: TristFS mounted from internal drive.");
+            if (fs::find_path(&g_volume, "/Programs/sysprobe.texe") == nullptr) {
+                installer::write_ring3_sysprobe(&g_volume);
+                (void)fs::sync(&g_volume);
+            }
+        }
+        fsio::bind_volume(&g_volume);
+
+        const fs::FileRecord* signed_system = fs::find_path(&g_volume, "/TristOS/System504/locksystem.texe");
+        if (signed_system != nullptr && fs::verify_signature(&g_volume, signed_system)) {
+            console_write_line("securityd: system signature verified");
+        } else {
+            console_write_line("securityd: system signature warning");
+        }
+
+        if (!users::load_database(&g_volume, &g_user_db)) {
+            users::run_oobe(&g_user_db);
+            (void)users::save_database(&g_volume, &g_user_db);
+        }
+
+        for (uint32_t i = 1; i < users::kMaxUsers; ++i) {
+            if (g_user_db.accounts[i].enabled && !g_user_db.accounts[i].hidden) {
+                g_active_user = &g_user_db.accounts[i];
+                break;
+            }
+        }
+    }
+
+    const fs::FileRecord* users_dir = fs::find(&g_volume, "Users");
+    if (users_dir != nullptr && g_active_user != nullptr) {
+        if (fs::find_child(&g_volume, users_dir->inode, g_active_user->name) == nullptr) {
+            fs::create_owned(&g_volume, users_dir->inode, g_active_user->name, 0, true, false, 1, users::kGroupAdmins);
+            const fs::FileRecord* home = fs::find_child(&g_volume, users_dir->inode, g_active_user->name);
+            if (home != nullptr) {
+                fs::create_directory(&g_volume, home->inode, "Desktop", 1, users::kGroupAdmins);
+                fs::create_directory(&g_volume, home->inode, "Documents", 1, users::kGroupAdmins);
+                fs::create_directory(&g_volume, home->inode, "Downloads", 1, users::kGroupAdmins);
+                fs::create_directory(&g_volume, home->inode, "Music", 1, users::kGroupAdmins);
+                fs::create_directory(&g_volume, home->inode, "Pictures", 1, users::kGroupAdmins);
+                fs::create_directory(&g_volume, home->inode, "Videos", 1, users::kGroupAdmins);
+                fs::create_app_data(&g_volume, home->inode, "tristexplorer.texe", 1, users::kGroupAdmins);
+                fs::create_app_data(&g_volume, home->inode, "settings.texe", 1, users::kGroupAdmins);
+                fs::create_app_data(&g_volume, home->inode, "webbrowser.texe", 1, users::kGroupAdmins);
+            }
+            (void)fs::sync(&g_volume);
+        }
+    }
 
     setup_application_ui();
-    lock_screen();
-    explorer();
+    services::log_event("tristexplorer", services::EventSeverity::Info, "Launching Desktop Shell & Window Manager");
+    ui::run_tristexplorer_shell();
+    console_write_line("Returned to tristcmd. Type DESKTOP or EXPLORER to reopen UI, or HELP for commands.");
     shell::run();
+
     for (;;) {
         clock::update_screen();
-        for (uint32_t delay = 0; delay < 1000000; ++delay) asm volatile("pause");
+        asm volatile("hlt");
     }
 }
 
-}
+} // namespace trist
