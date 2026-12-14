@@ -35,6 +35,7 @@ KERNEL_MAX_BYTES := 196608
 
 KERNEL_OBJECTS := \
 	$(BUILD)/main.o \
+	$(BUILD)/boot_logo.o \
 	$(BUILD)/crypto.o \
 	$(BUILD)/cursor.o \
 	$(BUILD)/fs.o \

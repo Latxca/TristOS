@@ -4,6 +4,7 @@
 #include "shell.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "audio.hpp"
+#include "boot_logo.hpp"
 #include "clock.hpp"
 #include "net.hpp"
 #include "pmm.hpp"
@@ -635,7 +636,7 @@ void print_help() {
     out_line("  SYSTEMINFO / TASKLIST / TASKMGR / SERVICES / EVENTS / CHKDSK / MEM / LSBLK / SYNC");
     out_line("  EXPLORER / DESKTOP / SYSTEMUI / CONTROLPANEL / BACKUP / CALENDAR / CONTACTS");
     out_line("  IPCONFIG / DHCP / PING / NSLOOKUP / SNTP / HTTP / NETSAFETY");
-    out_line("  EDIT / CALC / BROWSER / CERTMGR / TELEPHONE / CODECTEST / BEEP / CLIP / UPTIME");
+    out_line("  EDIT / CALC / BROWSER / CERTMGR / TELEPHONE / CODECTEST / BOOTLOGO / BEEP / CLIP");
     out_line("  INSTALL / SETUP     Launch TristOS Drive Installer & Updater (Lite Mode)");
     out_line("  LOCK                Lock workstation");
     out_line("  START / RUN <app>   Invoke a .texe binary (including Ring 3)");
@@ -863,6 +864,16 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         try_invoke_app("setup.texe", 0, nullptr);
     } else if (str_eq_ci(cmd, "codectest")) {
         video::run_codec_self_test();
+    } else if (str_eq_ci(cmd, "bootlogo")) {
+        const auto& bs = bootlogo::status();
+        out("Boot logo source: ");
+        out_line(bs.oem_bgrt_present ? "OEM Firmware (ACPI BGRT)" : "tristosbootimg (default fallback)");
+        bootlogo::init_and_show(0);
+        for (int s = 0; s < 8; ++s) {
+            bootlogo::advance_spinner("Previewing tristosbootimg + loading circle...");
+            for (volatile uint32_t d = 0; d < 2000000; ++d) asm volatile("pause");
+        }
+        if (g_ctx.clear_screen) g_ctx.clear_screen();
     } else if (str_eq_ci(cmd, "beep")) {
         const uint16_t freq = static_cast<uint16_t>(argc > 1 ? parse_u32_simple(argv[1], 880) : 880);
         const uint16_t ms = static_cast<uint16_t>(argc > 2 ? parse_u32_simple(argv[2], 120) : 120);

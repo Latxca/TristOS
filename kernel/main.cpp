@@ -7,6 +7,7 @@
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "audio.hpp"
+#include "boot_logo.hpp"
 #include "certs.hpp"
 #include "clock.hpp"
 #include "crypto.hpp"
@@ -466,25 +467,11 @@ extern "C" void _start(uint64_t boot_info_ptr) {
         *p = 0;
     }
 
-    // 2. Early serial + VGA console + settings
+    // 2. Early serial + boot logo splash (OEM ACPI BGRT or tristosbootimg fallback)
     (void)drivers::serial::init();
     settings_init();
-    console_init();
-    clock::initialize();
-
-    console_write("TristOS ");
-    console_write_line(version::kVersion);
-    console_write_line(version::kCopyright);
-
-    // Check optional UEFI BootInfo handed off in RDI by BOOTX64.EFI
-    if (boot_info_ptr != 0) {
-        const auto* magic_ptr = reinterpret_cast<const uint32_t*>(boot_info_ptr);
-        if (*magic_ptr == 0x54525354u) {
-            console_write_line("Boot mode: UEFI (BootInfo handoff verified)");
-        }
-    } else {
-        console_write_line("Boot mode: BIOS x64");
-    }
+    bootlogo::init_and_show(boot_info_ptr);
+    bootlogo::advance_spinner("Initializing memory & interrupts...");
 
     // 3. Physical memory manager, VM, GDT/TSS, IDT/PIC/PIT, PS/2 Keyboard
     pmm::init();
@@ -495,21 +482,18 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     api::init();
 
     // 4. Hardware & Storage discovery (PCI + ATA PIO + RAMDisk)
+    bootlogo::advance_spinner("Scanning PCI & storage drives...");
     drivers::pci::scan();
     (void)storage::init();
     const size_t ata_count = drivers::ata::probe_and_register();
 
-    // 5. Network (e1000 + ARP/IP/ICMP/UDP/DHCP/DNS/SNTP/TCP)
+    // 5. Network (e1000 + ARP/IP/ICMP/UDP/DHCP/DNS/SNTP/TCP + Network Safety)
+    bootlogo::advance_spinner("Initializing network & safety...");
     const bool nic_ok = net::probe_and_init_e1000();
 
     // 6. Subsystem initialization
+    bootlogo::advance_spinner("Starting TristOS 4.0 services...");
     hardware::detect(&g_system_info);
-    hardware::show(&g_system_info);
-
-    static drivers::DriverTable driver_table;
-    drivers::initialize(&driver_table);
-    drivers::show(&driver_table);
-
     processes::initialize(&g_process_table_legacy);
     services::initialize(&g_service_state);
     audio::initialize(&g_audio_state);
@@ -519,6 +503,33 @@ extern "C" void _start(uint64_t boot_info_ptr) {
 
     static devices::DeviceState devices;
     devices::initialize(&devices);
+
+    static drivers::DriverTable driver_table;
+    drivers::initialize(&driver_table);
+
+    bootlogo::advance_spinner("Ready.");
+
+    console_init();
+    clock::initialize();
+    console_write("TristOS ");
+    console_write_line(version::kVersion);
+    console_write_line(version::kCopyright);
+
+    if (boot_info_ptr != 0) {
+        const auto* magic_ptr = reinterpret_cast<const uint32_t*>(boot_info_ptr);
+        if (*magic_ptr == 0x54525354u) {
+            console_write_line("Boot mode: UEFI (BootInfo handoff verified)");
+        }
+    } else {
+        console_write_line("Boot mode: BIOS x64");
+    }
+    console_write("Boot logo: ");
+    console_write_line(bootlogo::status().oem_bgrt_present
+                           ? "Motherboard OEM logo (ACPI BGRT)"
+                           : "tristosbootimg (no OEM BGRT present)");
+
+    hardware::show(&g_system_info);
+    drivers::show(&driver_table);
 
     console_write("ATA disks detected: ");
     console_write_dec(ata_count);
