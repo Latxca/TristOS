@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace trist::fs { struct Volume; }
+
 namespace trist::fsio {
 
 inline constexpr size_t BLOCK_SIZE = 512;
@@ -55,6 +57,7 @@ struct BlockDeviceOps {
 };
 
 void init(const BlockDeviceOps& device);
+void bind_volume(trist::fs::Volume* vol);
 
 IoStatus open(const char* path, uint32_t flags, FileHandle& out_handle);
 IoStatus close(FileHandle handle);

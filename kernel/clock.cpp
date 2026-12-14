@@ -3,11 +3,11 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "clock.hpp"
+#include "arch/x86_64/idt.hpp"
 
 namespace trist::clock {
 
 static DateTime current;
-static uint64_t uptime_counter;
 static volatile uint16_t* const video = reinterpret_cast<volatile uint16_t*>(0xb8000);
 
 static uint8_t read_cmos(uint8_t address) {
@@ -37,13 +37,19 @@ static bool two_digits(const char* text, uint32_t offset, uint8_t* value) {
 }
 
 static void read_rtc() {
-    current.year = static_cast<uint16_t>(2000 + bcd_to_binary(read_cmos(0x09)));
-    current.second = bcd_to_binary(read_cmos(0x00));
-    current.minute = bcd_to_binary(read_cmos(0x02));
-    current.hour = bcd_to_binary(read_cmos(0x04));
-    current.day = bcd_to_binary(read_cmos(0x07));
-    current.month = bcd_to_binary(read_cmos(0x08));
-    }
+    const uint8_t reg_b = read_cmos(0x0B);
+    const bool is_bcd = (reg_b & 0x04u) == 0;
+    auto conv = [is_bcd](uint8_t raw) -> uint8_t {
+        return is_bcd ? bcd_to_binary(raw) : raw;
+    };
+
+    current.year = static_cast<uint16_t>(2000 + conv(read_cmos(0x09)));
+    current.second = conv(read_cmos(0x00));
+    current.minute = conv(read_cmos(0x02));
+    current.hour = conv(read_cmos(0x04));
+    current.day = conv(read_cmos(0x07));
+    current.month = conv(read_cmos(0x08));
+}
 
 static uint8_t digit(uint8_t value, uint8_t place) {
     return static_cast<uint8_t>((value / place) % 10);
@@ -59,13 +65,14 @@ void initialize() {
 }
 
 bool set_from_text(const char* text) {
-    DateTime requested;
+    DateTime requested{};
+    uint8_t yr2 = 0;
     if (!two_digits(text, 0, &requested.hour) || text[2] != ':' ||
         !two_digits(text, 3, &requested.minute) || text[5] != ':' ||
         !two_digits(text, 6, &requested.second) || text[8] != ' ' ||
         !two_digits(text, 9, &requested.day) || text[11] != '/' ||
         !two_digits(text, 12, &requested.month) || text[14] != '/' ||
-        !two_digits(text, 15, &requested.year)) return false;
+        !two_digits(text, 15, &yr2)) return false;
     if (requested.hour > 23 || requested.minute > 59 || requested.second > 59 ||
         requested.day == 0 || requested.day > 31 || requested.month == 0 || requested.month > 12) return false;
     write_cmos(0x00, binary_to_bcd(requested.second));
@@ -73,11 +80,57 @@ bool set_from_text(const char* text) {
     write_cmos(0x04, binary_to_bcd(requested.hour));
     write_cmos(0x07, binary_to_bcd(requested.day));
     write_cmos(0x08, binary_to_bcd(requested.month));
-    write_cmos(0x09, binary_to_bcd(requested.year));
+    write_cmos(0x09, binary_to_bcd(yr2));
+    requested.year = static_cast<uint16_t>(2000 + yr2);
     current = requested;
-    current.year = static_cast<uint16_t>(2000 + requested.year);
     update_screen();
     return true;
+}
+
+void set_from_unix_timestamp(uint64_t unix_seconds) {
+    uint64_t days = unix_seconds / 86400ULL;
+    const uint64_t rem = unix_seconds % 86400ULL;
+    const uint8_t hh = static_cast<uint8_t>(rem / 3600ULL);
+    const uint8_t mm = static_cast<uint8_t>((rem % 3600ULL) / 60ULL);
+    const uint8_t ss = static_cast<uint8_t>(rem % 60ULL);
+
+    uint16_t year = 1970;
+    for (;;) {
+        const bool leap = ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+        const uint64_t ydays = leap ? 366ULL : 365ULL;
+        if (days < ydays) break;
+        days -= ydays;
+        ++year;
+    }
+
+    static constexpr uint8_t kMonthDays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    const bool leap = ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+    uint8_t month = 1;
+    for (uint8_t m = 0; m < 12; ++m) {
+        uint8_t md = kMonthDays[m];
+        if (m == 1 && leap) md = 29;
+        if (days < md) break;
+        days -= md;
+        ++month;
+    }
+    const uint8_t day = static_cast<uint8_t>(days + 1);
+
+    current.year = year;
+    current.month = month;
+    current.day = day;
+    current.hour = hh;
+    current.minute = mm;
+    current.second = ss;
+
+    if (year >= 2000 && year <= 2099) {
+        write_cmos(0x00, binary_to_bcd(ss));
+        write_cmos(0x02, binary_to_bcd(mm));
+        write_cmos(0x04, binary_to_bcd(hh));
+        write_cmos(0x07, binary_to_bcd(day));
+        write_cmos(0x08, binary_to_bcd(month));
+        write_cmos(0x09, binary_to_bcd(static_cast<uint8_t>(year - 2000)));
+    }
+    update_screen();
 }
 
 void update_screen() {
@@ -94,11 +147,12 @@ void update_screen() {
 }
 
 const DateTime& now() {
+    read_rtc();
     return current;
 }
 
 uint64_t uptime_ms() {
-    return uptime_counter++;
+    return trist::arch::x86_64::uptime_ms_from_pit();
 }
 
-}
+} // namespace trist::clock

@@ -12,11 +12,15 @@ namespace trist::drivers {
 class Keyboard {
 public:
     void init();
+    void feed_scancode(uint8_t scancode);
     bool poll_char(char& out_char);
     char wait_char();
 
     bool shift_active() const { return left_shift_ || right_shift_; }
+    bool ctrl_active() const { return ctrl_down_; }
+    bool alt_active() const { return alt_down_; }
     bool caps_lock_active() const { return caps_lock_; }
+    bool consume_cad_request();
 
 private:
     static constexpr uint16_t DATA_PORT = 0x60;
@@ -27,12 +31,15 @@ private:
 
     bool left_shift_ = false;
     bool right_shift_ = false;
+    bool ctrl_down_ = false;
+    bool alt_down_ = false;
     bool caps_lock_ = false;
     bool extended_scancode_ = false;
+    volatile bool cad_requested_ = false;
 
     char buffer_[BUFFER_SIZE]{};
-    size_t head_ = 0;
-    size_t tail_ = 0;
+    volatile size_t head_ = 0;
+    volatile size_t tail_ = 0;
 
     void push_char(char c);
     bool pop_char(char& out_char);

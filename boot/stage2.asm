@@ -1,12 +1,18 @@
+// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
+// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+// See LICENSE in the repository root or trist::version::license_text() for full terms.
+
 bits 16
 org 0x8000
 
 KERNEL_LOAD_SEGMENT_1 equ 0x1000
 KERNEL_LOAD_SEGMENT_2 equ 0x2000
+KERNEL_LOAD_SEGMENT_3 equ 0x3000
 KERNEL_CHUNK_SECTORS  equ 128
-KERNEL_TOTAL_SECTORS  equ 256
+KERNEL_TOTAL_SECTORS  equ 384
 KERNEL_START_SECTOR_1 equ 17
 KERNEL_START_SECTOR_2 equ (KERNEL_START_SECTOR_1 + KERNEL_CHUNK_SECTORS)
+KERNEL_START_SECTOR_3 equ (KERNEL_START_SECTOR_2 + KERNEL_CHUNK_SECTORS)
 
 start:
     cli
@@ -64,6 +70,12 @@ boot_kernel:
     jc disk_error
 
     mov si, kernel_packet_2
+    mov dl, [boot_drive]
+    mov ah, 0x42
+    int 0x13
+    jc disk_error
+
+    mov si, kernel_packet_3
     mov dl, [boot_drive]
     mov ah, 0x42
     int 0x13
@@ -150,18 +162,39 @@ enter_long_mode:
     mov es, ax
     mov ss, ax
 
+    ; Relocate loaded kernel binary from 0x10000 to 0x100000
     mov esi, 0x10000
     mov edi, 0x100000
     mov ecx, (KERNEL_TOTAL_SECTORS * 512) / 4
     rep movsd
 
+    ; Clear 24 KiB at 0xA000..0xFFFF for PML4 (0xA000), PDPT (0xB000), and 4 PDs (0xC000..0xF000)
     mov edi, 0xa000
     xor eax, eax
-    mov ecx, 0x3000 / 4
+    mov ecx, 0x6000 / 4
     rep stosd
+
+    ; PML4[0] -> PDPT at 0xB000
     mov dword [0xa000], 0xb003
+
+    ; PDPT[0..3] -> PD0..PD3 at 0xC000..0xF000 (covers full 4 GiB physical RAM + PCI MMIO)
     mov dword [0xb000], 0xc003
-    mov dword [0xc000], 0x0083
+    mov dword [0xb008], 0xd003
+    mov dword [0xb010], 0xe003
+    mov dword [0xb018], 0xf003
+
+    ; Fill 2048 2-MiB page entries across 0xC000..0xFFFF (4 GiB identity map)
+    mov edi, 0xc000
+    mov eax, 0x00000083
+    mov ecx, 2048
+.map_pd:
+    mov dword [edi], eax
+    mov dword [edi + 4], 0
+    add eax, 0x200000
+    add edi, 8
+    dec ecx
+    jnz .map_pd
+
     mov eax, 0xa000
     mov cr3, eax
 
@@ -186,6 +219,7 @@ enter_long_mode:
     mov es, ax
     mov ss, ax
     mov rsp, 0x90000
+    xor rdi, rdi
     jmp 0x100000
 
 bits 16
@@ -215,6 +249,14 @@ kernel_packet_2:
     dw 0x0000
     dw KERNEL_LOAD_SEGMENT_2
     dq KERNEL_START_SECTOR_2
+
+align 8
+kernel_packet_3:
+    db 0x10, 0
+    dw KERNEL_CHUNK_SECTORS
+    dw 0x0000
+    dw KERNEL_LOAD_SEGMENT_3
+    dq KERNEL_START_SECTOR_3
 
 gdt_start:
     dq 0

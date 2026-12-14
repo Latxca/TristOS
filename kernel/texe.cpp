@@ -3,6 +3,10 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "texe.hpp"
+#include "arch/x86_64/idt.hpp"
+#include "pcb.hpp"
+#include "pmm.hpp"
+#include "vm.hpp"
 
 namespace trist::texe {
 namespace {
@@ -333,6 +337,122 @@ void release_image(LoadedImage* image) {
         release_staging_buffer(image->payload);
     }
     zero_bytes(image, sizeof(*image));
+}
+
+Status execute_in_ring3(trist::fs::Volume* vol,
+                        const char* path,
+                        void* proc_table_ptr,
+                        uint32_t uid,
+                        uint32_t gid,
+                        int32_t* out_exit_code) {
+    if (vol == nullptr || path == nullptr || !trist::vm::is_initialized()) {
+        return Status::InvalidArg;
+    }
+
+    LoadOptions opts{};
+    opts.require_signature = false;
+    opts.allow_raw_payload = false;
+    LoadedImage image{};
+    const Status ld_st = load_from_volume(vol, path, opts, &image);
+    if (ld_st != Status::Ok) {
+        return ld_st;
+    }
+    if (image.payload_size == 0 || image.info.entry_offset >= image.payload_size) {
+        release_image(&image);
+        return Status::TruncatedImage;
+    }
+
+    uint64_t cr3_phys = 0;
+    if (trist::vm::create_address_space(&cr3_phys) != trist::vm::Status::Ok || cr3_phys == 0) {
+        release_image(&image);
+        return Status::IoError;
+    }
+
+    constexpr uint64_t kCodeBase = 0x0000000000400000ULL;
+    constexpr uint64_t kStackTop = 0x00007FFFFFFFE000ULL;
+    constexpr size_t kStackPages = 4; // 16 KiB
+
+    const size_t total_data_bytes = static_cast<size_t>(image.info.code_size + image.info.bss_size);
+    const size_t code_pages = (total_data_bytes + trist::vm::kPageSize - 1) / trist::vm::kPageSize;
+
+    bool map_ok = true;
+    for (size_t p = 0; p < code_pages; ++p) {
+        const uint64_t phys = trist::pmm::alloc_frame();
+        if (phys == 0) {
+            map_ok = false;
+            break;
+        }
+        auto* dst = static_cast<uint8_t*>(trist::vm::phys_to_virt(phys));
+        const size_t file_off = p * trist::vm::kPageSize;
+        if (file_off < image.payload_size) {
+            const size_t remain = image.payload_size - file_off;
+            const size_t chunk = (remain < trist::vm::kPageSize) ? remain : trist::vm::kPageSize;
+            copy_bytes(dst, image.payload + file_off, chunk);
+        }
+        const trist::proc::MapFlags flags =
+            trist::proc::MapFlags::Read |
+            trist::proc::MapFlags::Execute |
+            trist::proc::MapFlags::UserAccessible;
+        if (trist::vm::map_page(cr3_phys, kCodeBase + p * trist::vm::kPageSize, phys, flags) != trist::vm::Status::Ok) {
+            trist::pmm::free_frame(phys);
+            map_ok = false;
+            break;
+        }
+    }
+
+    if (map_ok) {
+        const uint64_t stack_base = kStackTop - kStackPages * trist::vm::kPageSize;
+        for (size_t s = 0; s < kStackPages; ++s) {
+            const uint64_t phys = trist::pmm::alloc_frame();
+            if (phys == 0) {
+                map_ok = false;
+                break;
+            }
+            const trist::proc::MapFlags sflags =
+                trist::proc::MapFlags::Read |
+                trist::proc::MapFlags::Write |
+                trist::proc::MapFlags::UserAccessible;
+            if (trist::vm::map_page(cr3_phys, stack_base + s * trist::vm::kPageSize, phys, sflags) != trist::vm::Status::Ok) {
+                trist::pmm::free_frame(phys);
+                map_ok = false;
+                break;
+            }
+        }
+    }
+
+    if (!map_ok) {
+        (void)trist::vm::unmap_range(cr3_phys, kCodeBase, code_pages * trist::vm::kPageSize, true);
+        (void)trist::vm::unmap_range(cr3_phys, kStackTop - kStackPages * trist::vm::kPageSize, kStackPages * trist::vm::kPageSize, true);
+        (void)trist::vm::destroy_address_space(cr3_phys);
+        release_image(&image);
+        return Status::IoError;
+    }
+
+    auto* proc_table = static_cast<trist::proc::ProcessTable*>(proc_table_ptr);
+    trist::proc::Pcb* pcb = nullptr;
+    if (proc_table != nullptr) {
+        pcb = trist::proc::create_process_from_texe(proc_table, image, 1, uid, gid, cr3_phys);
+        if (pcb != nullptr) {
+            pcb->state = trist::proc::State::Running;
+            proc_table->set_current(pcb);
+        }
+    }
+
+    const uint64_t entry_va = kCodeBase + image.info.entry_offset;
+    const int32_t exit_code = trist::arch::x86_64::run_user_image_sync(entry_va, kStackTop, cr3_phys);
+    if (out_exit_code != nullptr) {
+        *out_exit_code = exit_code;
+    }
+
+    if (proc_table != nullptr && pcb != nullptr) {
+        proc_table->terminate(pcb->pid, exit_code);
+    }
+
+    (void)trist::vm::unmap_range(cr3_phys, kCodeBase, code_pages * trist::vm::kPageSize, true);
+    (void)trist::vm::unmap_range(cr3_phys, kStackTop - kStackPages * trist::vm::kPageSize, kStackPages * trist::vm::kPageSize, true);
+    (void)trist::vm::destroy_address_space(cr3_phys);
+    release_image(&image);
+    return Status::Ok;
 }
 
 const char* status_to_string(Status status) {

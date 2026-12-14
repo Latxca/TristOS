@@ -50,6 +50,11 @@ constexpr uint8_t SC_LEFT_SHIFT_MAKE  = 0x2A;
 constexpr uint8_t SC_LEFT_SHIFT_BREAK = 0xAA;
 constexpr uint8_t SC_RIGHT_SHIFT_MAKE  = 0x36;
 constexpr uint8_t SC_RIGHT_SHIFT_BREAK = 0xB6;
+constexpr uint8_t SC_CTRL_MAKE         = 0x1D;
+constexpr uint8_t SC_CTRL_BREAK        = 0x9D;
+constexpr uint8_t SC_ALT_MAKE          = 0x38;
+constexpr uint8_t SC_ALT_BREAK         = 0xB8;
+constexpr uint8_t SC_DEL_MAKE          = 0x53;
 constexpr uint8_t SC_CAPS_LOCK_MAKE    = 0x3A;
 constexpr uint8_t SC_EXTENDED_PREFIX   = 0xE0;
 constexpr uint8_t SC_BREAK_BIT         = 0x80;
@@ -66,15 +71,15 @@ void Keyboard::init() {
     tail_ = 0;
     left_shift_ = false;
     right_shift_ = false;
+    ctrl_down_ = false;
+    alt_down_ = false;
     caps_lock_ = false;
     extended_scancode_ = false;
+    cad_requested_ = false;
 
-    // Drain any stale bytes sitting in the 8042 output buffer
     while (inb(STATUS_PORT) & STATUS_OUTPUT_FULL) {
         (void)inb(DATA_PORT);
     }
-
-    // Enable first PS/2 port if disabled (command 0xAE)
     outb(STATUS_PORT, 0xAE);
 }
 
@@ -116,33 +121,32 @@ void Keyboard::handle_scancode(uint8_t scancode) {
     }
 
     if (extended_scancode_) {
-        // Ignore extended multi-byte keys (arrows, Home/End, etc.) until wired to key events
         extended_scancode_ = false;
+        if (scancode == SC_CTRL_MAKE) { ctrl_down_ = true; return; }
+        if (scancode == SC_CTRL_BREAK) { ctrl_down_ = false; return; }
+        if (scancode == SC_ALT_MAKE) { alt_down_ = true; return; }
+        if (scancode == SC_ALT_BREAK) { alt_down_ = false; return; }
+        if (scancode == SC_DEL_MAKE && ctrl_down_ && alt_down_) {
+            cad_requested_ = true;
+        }
         return;
     }
 
-    if (scancode == SC_LEFT_SHIFT_MAKE) {
-        left_shift_ = true;
-        return;
-    }
-    if (scancode == SC_LEFT_SHIFT_BREAK) {
-        left_shift_ = false;
-        return;
-    }
-    if (scancode == SC_RIGHT_SHIFT_MAKE) {
-        right_shift_ = true;
-        return;
-    }
-    if (scancode == SC_RIGHT_SHIFT_BREAK) {
-        right_shift_ = false;
-        return;
-    }
-    if (scancode == SC_CAPS_LOCK_MAKE) {
-        caps_lock_ = !caps_lock_;
+    if (scancode == SC_CTRL_MAKE) { ctrl_down_ = true; return; }
+    if (scancode == SC_CTRL_BREAK) { ctrl_down_ = false; return; }
+    if (scancode == SC_ALT_MAKE) { alt_down_ = true; return; }
+    if (scancode == SC_ALT_BREAK) { alt_down_ = false; return; }
+    if (scancode == SC_LEFT_SHIFT_MAKE) { left_shift_ = true; return; }
+    if (scancode == SC_LEFT_SHIFT_BREAK) { left_shift_ = false; return; }
+    if (scancode == SC_RIGHT_SHIFT_MAKE) { right_shift_ = true; return; }
+    if (scancode == SC_RIGHT_SHIFT_BREAK) { right_shift_ = false; return; }
+    if (scancode == SC_CAPS_LOCK_MAKE) { caps_lock_ = !caps_lock_; return; }
+
+    if (scancode == SC_DEL_MAKE && ctrl_down_ && alt_down_) {
+        cad_requested_ = true;
         return;
     }
 
-    // Ignore key-release (break) codes for printable characters
     if (scancode & SC_BREAK_BIT) {
         return;
     }
@@ -151,7 +155,20 @@ void Keyboard::handle_scancode(uint8_t scancode) {
     push_char(ch);
 }
 
+void Keyboard::feed_scancode(uint8_t scancode) {
+    handle_scancode(scancode);
+}
+
+bool Keyboard::consume_cad_request() {
+    if (!cad_requested_) {
+        return false;
+    }
+    cad_requested_ = false;
+    return true;
+}
+
 bool Keyboard::poll_char(char& out_char) {
+    // Also drain controller if interrupts are disabled or before IRQ1 fires
     while (inb(STATUS_PORT) & STATUS_OUTPUT_FULL) {
         uint8_t scancode = inb(DATA_PORT);
         handle_scancode(scancode);
@@ -162,6 +179,9 @@ bool Keyboard::poll_char(char& out_char) {
 char Keyboard::wait_char() {
     char ch = 0;
     while (!poll_char(ch)) {
+        if (cad_requested_) {
+            return 0;
+        }
         cpu_pause();
     }
     return ch;

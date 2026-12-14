@@ -141,6 +141,8 @@ const FileRecord* find(const Volume* vol, const char* name);
 const FileRecord* find_child(const Volume* vol, uint32_t parent_inode, const char* name);
 const FileRecord* find_path(const Volume* vol, const char* path);
 bool verify_signature(const Volume* vol, const FileRecord* record);
+Status rename_entry(Volume* vol, const char* path, const char* new_name);
+Status delete_entry(Volume* vol, const char* path);
 
 // Handle-based file read/write/seek/close for binaries (.texe) and data files
 Status open(Volume* vol, const char* path, OpenFlags flags, FileHandle** out_handle);

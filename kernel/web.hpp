@@ -11,6 +11,7 @@ namespace trist::web {
 
 struct UrlInfo {
     bool https;
+    uint16_t port;
     char host[96];
     char path[160];
 };
@@ -28,4 +29,4 @@ size_t render_css_preview(const char* css, char* output, size_t capacity);
 bool execute_javascript_sandbox(const char* source, char* output, size_t capacity);
 void browser_ui();
 
-}
+} // namespace trist::web

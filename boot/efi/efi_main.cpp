@@ -11,12 +11,18 @@ namespace {
 constexpr uint64_t kEfiBufferTooSmall = 0x8000000000000005ULL;
 constexpr uintptr_t kKernelEntryAddr = 0x100000ULL;
 
-using EfiTextOutFn = Trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
+// EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID: {9042A9DE-23DC-4A38-96FB-7ADED080516A}
+constexpr trist::uefi::Guid kEfiGopGuid{
+    0x9042a9deu, 0x23dcu, 0x4a38u,
+    {0x96u, 0xfbu, 0x7au, 0xdeu, 0xd0u, 0x80u, 0x51u, 0x6au}
+};
+
+using EfiTextOutFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
     void* this_ptr,
     const char16_t* string
 );
 
-using EfiGetMemoryMapFn = Trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
+using EfiGetMemoryMapFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
     size_t* memory_map_size,
     void* memory_map,
     size_t* map_key,
@@ -24,13 +30,44 @@ using EfiGetMemoryMapFn = Trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
     uint32_t* descriptor_version
 );
 
+using EfiLocateProtocolFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
+    const trist::uefi::Guid* protocol,
+    void* registration,
+    void** interface
+);
+
 struct SimpleTextOutputProtocol {
     void* reset;
     EfiTextOutFn output_string;
 };
 
+struct GopModeInformation {
+    uint32_t version;
+    uint32_t horizontal_resolution;
+    uint32_t vertical_resolution;
+    uint32_t pixel_format;
+    uint32_t pixel_bitmask[4];
+    uint32_t pixels_per_scanline;
+};
+
+struct GopMode {
+    uint32_t max_mode;
+    uint32_t mode;
+    GopModeInformation* info;
+    size_t size_of_info;
+    uint64_t frame_buffer_base;
+    size_t frame_buffer_size;
+};
+
+struct GraphicsOutputProtocol {
+    void* query_mode;
+    void* set_mode;
+    void* blt;
+    GopMode* mode;
+};
+
 struct BootServices {
-    Trist::uefi::TableHeader hdr;
+    trist::uefi::TableHeader hdr;
     void* raise_tpl;
     void* restore_tpl;
     void* allocate_pages;
@@ -58,25 +95,36 @@ struct BootServices {
     void* start_image;
     void* exit;
     void* unload_image;
-    Trist::uefi::ExitBootServicesFn exit_boot_services;
+    trist::uefi::ExitBootServicesFn exit_boot_services;
+    void* get_next_monotonic_count;
+    void* stall;
+    void* set_watchdog_timer;
+    void* connect_controller;
+    void* disconnect_controller;
+    void* open_protocol;
+    void* close_protocol;
+    void* open_protocol_information;
+    void* protocols_per_handle;
+    void* locate_handle_buffer;
+    EfiLocateProtocolFn locate_protocol;
 };
 
 struct ExtendedSystemTable {
-    Trist::uefi::TableHeader hdr;
+    trist::uefi::TableHeader hdr;
     const char16_t* firmware_vendor;
     uint32_t firmware_revision;
-    Trist::uefi::EfiHandle console_in_handle;
+    trist::uefi::EfiHandle console_in_handle;
     void* con_in;
-    Trist::uefi::EfiHandle console_out_handle;
+    trist::uefi::EfiHandle console_out_handle;
     SimpleTextOutputProtocol* con_out;
-    Trist::uefi::EfiHandle standard_error_handle;
+    trist::uefi::EfiHandle standard_error_handle;
     void* std_err;
-    Trist::uefi::RuntimeServices* runtime_services;
+    trist::uefi::RuntimeServices* runtime_services;
     BootServices* boot_services;
 };
 
 static uint8_t g_mem_map_buf[8192] __attribute__((aligned(16)));
-static Trist::uefi::BootInfo g_boot_info{};
+static trist::uefi::BootInfo g_boot_info{};
 
 void efi_print(SimpleTextOutputProtocol* con_out, const char16_t* msg) {
     if (con_out && con_out->output_string && msg) {
@@ -88,7 +136,27 @@ bool verify_tristos_image(const uint8_t* bytes, size_t size, void* /*ctx*/) {
     return (bytes != nullptr && size > 0);
 }
 
-bool fetch_memory_map(BootServices* bs, Trist::uefi::MemoryMapInfo* out_map) {
+void probe_gop(BootServices* bs, trist::uefi::FramebufferInfo* out_fb) {
+    if (!bs || !bs->locate_protocol || !out_fb) {
+        return;
+    }
+    void* raw_gop = nullptr;
+    if (bs->locate_protocol(&kEfiGopGuid, nullptr, &raw_gop) != trist::uefi::kEfiSuccess || !raw_gop) {
+        return;
+    }
+    auto* gop = static_cast<GraphicsOutputProtocol*>(raw_gop);
+    if (!gop->mode || !gop->mode->info) {
+        return;
+    }
+    out_fb->base_addr = gop->mode->frame_buffer_base;
+    out_fb->buffer_size = static_cast<uint64_t>(gop->mode->frame_buffer_size);
+    out_fb->width = gop->mode->info->horizontal_resolution;
+    out_fb->height = gop->mode->info->vertical_resolution;
+    out_fb->pixels_per_scanline = gop->mode->info->pixels_per_scanline;
+    out_fb->pixel_format = gop->mode->info->pixel_format;
+}
+
+bool fetch_memory_map(BootServices* bs, trist::uefi::MemoryMapInfo* out_map) {
     if (!bs || !bs->get_memory_map || !out_map) {
         return false;
     }
@@ -98,10 +166,10 @@ bool fetch_memory_map(BootServices* bs, Trist::uefi::MemoryMapInfo* out_map) {
     size_t desc_size = 0;
     uint32_t desc_version = 0;
 
-    Trist::uefi::EfiStatus st = bs->get_memory_map(
+    trist::uefi::EfiStatus st = bs->get_memory_map(
         &map_size, g_mem_map_buf, &map_key, &desc_size, &desc_version
     );
-    if (st != Trist::uefi::kEfiSuccess && st != kEfiBufferTooSmall) {
+    if (st != trist::uefi::kEfiSuccess && st != kEfiBufferTooSmall) {
         return false;
     }
 
@@ -115,10 +183,8 @@ bool fetch_memory_map(BootServices* bs, Trist::uefi::MemoryMapInfo* out_map) {
 
 __attribute__((noreturn)) void jump_to_kernel_with_boot_info(
     uintptr_t entry_addr,
-    const Trist::uefi::BootInfo* boot_info
+    const trist::uefi::BootInfo* boot_info
 ) {
-    // Pass BootInfo* in RDI (System V AMD64 ABI arg1) while ensuring SysV RDI/RSI/RDX/RCX/R8/R9
-    // are used cleanly even though EFI callers use MS ABI.
     __asm__ volatile(
         "mov %[info], %%rdi\n\t"
         "jmp *%[entry]\n\t"
@@ -131,8 +197,8 @@ __attribute__((noreturn)) void jump_to_kernel_with_boot_info(
 
 } // namespace
 
-extern "C" Trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
-    Trist::uefi::EfiHandle image_handle,
+extern "C" trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
+    trist::uefi::EfiHandle image_handle,
     ExtendedSystemTable* system_table
 ) {
     auto* con_out = system_table ? system_table->con_out : nullptr;
@@ -140,8 +206,8 @@ extern "C" Trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
 
     efi_print(con_out, u"TristOS UEFI Bootloader starting...\r\n");
 
-    auto* base_sys_table = reinterpret_cast<Trist::uefi::SystemTable*>(system_table);
-    Trist::uefi::SecureBootStatus sb = Trist::uefi::query_secure_boot(base_sys_table);
+    auto* base_sys_table = reinterpret_cast<trist::uefi::SystemTable*>(system_table);
+    trist::uefi::SecureBootStatus sb = trist::uefi::query_secure_boot(base_sys_table);
 
     if (sb.secure_boot_enabled) {
         efi_print(con_out, u"Secure Boot: ENABLED\r\n");
@@ -153,7 +219,7 @@ extern "C" Trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
 
     const auto* kernel_ptr = reinterpret_cast<const uint8_t*>(kKernelEntryAddr);
     constexpr size_t kProbeBytes = 4096;
-    if (!Trist::uefi::enforce_image_policy(
+    if (!trist::uefi::enforce_image_policy(
             sb, kernel_ptr, kProbeBytes, verify_tristos_image, nullptr, true)) {
         efi_print(con_out, u"Secure Boot policy rejected image.\r\n");
         return 0x800000000000001AULL; // EFI_SECURITY_VIOLATION
@@ -164,25 +230,26 @@ extern "C" Trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
         return 0x8000000000000007ULL; // EFI_DEVICE_ERROR
     }
 
-    g_boot_info = Trist::uefi::BootInfo{};
-    g_boot_info.magic = Trist::uefi::kBootInfoMagic;
-    g_boot_info.version = Trist::uefi::kBootInfoVersion;
+    g_boot_info = trist::uefi::BootInfo{};
+    g_boot_info.magic = trist::uefi::kBootInfoMagic;
+    g_boot_info.version = trist::uefi::kBootInfoVersion;
     g_boot_info.secure_boot = sb;
     g_boot_info.kernel_entry_addr = kKernelEntryAddr;
+    probe_gop(bs, &g_boot_info.framebuffer);
 
     if (!fetch_memory_map(bs, &g_boot_info.memory_map)) {
         efi_print(con_out, u"Failed to query UEFI memory map.\r\n");
         return 0x8000000000000007ULL;
     }
 
-    Trist::uefi::EfiStatus st = bs->exit_boot_services(image_handle, g_boot_info.memory_map.map_key);
-    if (st != Trist::uefi::kEfiSuccess) {
+    trist::uefi::EfiStatus st = bs->exit_boot_services(image_handle, g_boot_info.memory_map.map_key);
+    if (st != trist::uefi::kEfiSuccess) {
         if (fetch_memory_map(bs, &g_boot_info.memory_map)) {
             st = bs->exit_boot_services(image_handle, g_boot_info.memory_map.map_key);
         }
     }
 
-    if (st != Trist::uefi::kEfiSuccess) {
+    if (st != trist::uefi::kEfiSuccess) {
         return st;
     }
 

@@ -16,6 +16,7 @@ static void copy_text(char* destination, const char* source, uint32_t limit) {
 }
 
 static bool same_text(const char* left, const char* right) {
+    if (!left || !right) return false;
     uint32_t i = 0;
     while (left[i] != 0 && left[i] == right[i]) ++i;
     return left[i] == 0 && right[i] == 0;
@@ -56,17 +57,28 @@ bool set_password(User* user, const char* password) {
     return true;
 }
 
+bool verify_password(const User* user, const char* password) {
+    if (user == nullptr || password == nullptr || password[0] == 0) return false;
+    uint64_t digest[4]{};
+    hash_password(password, digest);
+    uint64_t diff = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        diff |= (digest[i] ^ user->password_hash[i]);
+    }
+    return diff == 0;
+}
+
 User* find(UserDatabase* database, const char* name) {
+    if (!database || !name) return nullptr;
     for (uint32_t i = 0; i < kMaxUsers; ++i)
-        if (database->accounts[i].enabled && !database->accounts[i].hidden) {
-            uint32_t j = 0;
-            while (database->accounts[i].name[j] != 0 && database->accounts[i].name[j] == name[j]) ++j;
-            if (database->accounts[i].name[j] == 0 && name[j] == 0) return &database->accounts[i];
+        if (database->accounts[i].enabled && !database->accounts[i].hidden && same_text(database->accounts[i].name, name)) {
+            return &database->accounts[i];
         }
     return nullptr;
 }
 
 bool create(UserDatabase* database, const char* name, const char* display_name, bool administrator) {
+    if (!database || !name || name[0] == 0) return false;
     for (uint32_t i = 1; i < kMaxUsers; ++i) {
         if (!database->accounts[i].enabled) {
             copy_text(database->accounts[i].name, name, sizeof(database->accounts[i].name));
@@ -90,10 +102,22 @@ void run_oobe(UserDatabase* database) {
     console_write_line("");
     console_write_line("TristOS first-boot experience");
     console_write_line("--------------------------------");
-    console_write_line("Create your TristOS user account.");
-    storage::InstallPlan plan;
-    storage::choose_install_target(&plan);
-    storage::show_install_target(&plan);
+    console_write_line("Create your TristOS administrator account.");
+
+    console_write("Detected storage devices: ");
+    console_write_hex(storage::device_count());
+    console_write_line("");
+    for (size_t i = 0; i < storage::device_count(); ++i) {
+        const auto* dev = storage::get_device_by_index(i);
+        if (dev) {
+            console_write("  - ");
+            console_write(dev->info().name);
+            console_write(" (sectors: 0x");
+            console_write_hex(dev->info().block_count);
+            console_write_line(")");
+        }
+    }
+
     do {
         console_write("Username: ");
         console_read_line(username, sizeof(username));
@@ -102,26 +126,55 @@ void run_oobe(UserDatabase* database) {
         console_write("Display name: ");
         console_read_line(display_name, sizeof(display_name));
     } while (display_name[0] == 0);
-    console_write_line("Set date and time as HH:MM:SS DD/MM/YY.");
-    bool valid_time = false;
-    do {
+    console_write_line("Set date and time as HH:MM:SS DD/MM/YY (or Enter to keep RTC).");
+    for (;;) {
         console_write("Date/time: ");
         console_read_line(date_time, sizeof(date_time));
-        valid_time = clock::set_from_text(date_time);
-        if (!valid_time) console_write_line("Invalid date/time. Try again.");
-    } while (!valid_time);
+        if (date_time[0] == 0) break;
+        if (clock::set_from_text(date_time)) break;
+        console_write_line("Invalid date/time. Try again.");
+    }
     do {
         console_write("Password: ");
         console_read_line(password, sizeof(password), false);
         console_write("Confirm password: ");
         console_read_line(confirmation, sizeof(confirmation), false);
         if (password[0] == 0 || !same_text(password, confirmation)) console_write_line("Passwords must match and cannot be empty.");
-        } while (password[0] == 0 || !same_text(password, confirmation));
+    } while (password[0] == 0 || !same_text(password, confirmation));
     create(database, username, display_name, true);
     User* created = find(database, username);
     set_password(created, password);
     database->oobe_complete = 1;
     console_write_line("OOBE complete. Your administrator account is ready.");
+}
+
+bool save_database(trist::fs::Volume* vol, const UserDatabase* database) {
+    if (!vol || !vol->mounted || !database) return false;
+    trist::fs::FileHandle* h = nullptr;
+    if (trist::fs::open(vol, "/TristOS/Config/users.db",
+                        trist::fs::OpenFlags::Write | trist::fs::OpenFlags::Create | trist::fs::OpenFlags::Truncate,
+                        &h) != trist::fs::Status::Ok) {
+        return false;
+    }
+    size_t written = 0;
+    const trist::fs::Status st = trist::fs::write(vol, h, sizeof(*database), database, &written);
+    (void)trist::fs::close(vol, h);
+    (void)trist::fs::sync(vol);
+    return st == trist::fs::Status::Ok && written == sizeof(*database);
+}
+
+bool load_database(trist::fs::Volume* vol, UserDatabase* database) {
+    if (!vol || !vol->mounted || !database) return false;
+    UserDatabase loaded{};
+    size_t rd = 0;
+    if (trist::fs::read_file_bytes(vol, "/TristOS/Config/users.db", 0, sizeof(loaded), &loaded, &rd) != trist::fs::Status::Ok) {
+        return false;
+    }
+    if (rd != sizeof(loaded) || loaded.version != 1 || loaded.oobe_complete == 0) {
+        return false;
+    }
+    *database = loaded;
+    return true;
 }
 
 void show_accounts(const UserDatabase* database) {
@@ -141,4 +194,4 @@ void show_groups() {
     console_write_line("  admins : read, write, execute, manage-users");
 }
 
-}
+} // namespace trist::users

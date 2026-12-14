@@ -537,6 +537,45 @@ bool verify_signature(const Volume* vol, const FileRecord* record) {
     return check_record_signature(*record);
 }
 
+Status rename_entry(Volume* vol, const char* path, const char* new_name) {
+    if (!vol || !path || !new_name || new_name[0] == '\0' || cstr_len(new_name) >= kMaxNameLen) {
+        return Status::InvalidArg;
+    }
+    if (!vol->mounted) return Status::NotMounted;
+    const FileRecord* found = find_path(vol, path);
+    if (!found) return Status::NotFound;
+    if (found->inode == kRootInode || found->system_sealed) return Status::AccessDenied;
+    if (find_record_const(vol, found->parent_inode, new_name) != nullptr) return Status::AlreadyExists;
+
+    FileRecord* rec = find_by_inode_mut(vol, found->inode);
+    if (!rec) return Status::NotFound;
+    cstr_copy_trunc(rec->name, kMaxNameLen, new_name);
+    stamp_record_signature(*rec);
+    vol->dirty = true;
+    return Status::Ok;
+}
+
+Status delete_entry(Volume* vol, const char* path) {
+    if (!vol || !path) return Status::InvalidArg;
+    if (!vol->mounted) return Status::NotMounted;
+    const FileRecord* found = find_path(vol, path);
+    if (!found) return Status::NotFound;
+    if (found->inode == kRootInode || found->system_sealed) return Status::AccessDenied;
+    if (found->type == EntryType::Directory) {
+        for (size_t i = 0; i < kMaxFileRecords; ++i) {
+            if (vol->records[i].in_use && vol->records[i].parent_inode == found->inode) {
+                return Status::AccessDenied;
+            }
+        }
+    }
+    FileRecord* rec = find_by_inode_mut(vol, found->inode);
+    if (!rec) return Status::NotFound;
+    rec->in_use = false;
+    if (vol->record_count > 0) --vol->record_count;
+    vol->dirty = true;
+    return Status::Ok;
+}
+
 Status open(Volume* vol, const char* path, OpenFlags flags, FileHandle** out_handle) {
     if (!vol || !path || !out_handle) {
         return Status::InvalidArg;

@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace Trist::uefi {
+namespace trist::uefi {
 
 inline constexpr uint32_t kBootInfoMagic = 0x54525354u; // "TRST"
 inline constexpr uint32_t kBootInfoVersion = 1u;
@@ -38,4 +38,4 @@ struct BootInfo {
     uint64_t kernel_entry_addr = 0x100000ULL;
 };
 
-} // namespace Trist::uefi
+} // namespace trist::uefi

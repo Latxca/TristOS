@@ -13,7 +13,7 @@ inline constexpr uint64_t kDefaultUserStackTop = 0x00007FFFFFFFE000ULL;
 inline constexpr uint64_t kDefaultUserCodeBase = 0x0000000000400000ULL;
 inline constexpr uint64_t kKernelCodeSelector = 0x08ULL;
 inline constexpr uint64_t kKernelDataSelector = 0x10ULL;
-inline constexpr uint64_t kUserCodeSelector = 0x1BULL; // Ring 3 code segment (RPL=3)
+inline constexpr uint64_t kUserCodeSelector = 0x2BULL; // Ring 3 code segment (RPL=3)
 inline constexpr uint64_t kUserDataSelector = 0x23ULL; // Ring 3 data/stack segment (RPL=3)
 inline constexpr uint64_t kDefaultRflags = 0x202ULL;   // Interrupts enabled (IF)
 
