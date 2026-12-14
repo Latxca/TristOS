@@ -5,6 +5,7 @@ EFI_IMG := $(BUILD)/efiboot.img
 EFI_BIN := $(BUILD)/BOOTX64.EFI
 EFI_OBJ := $(BUILD)/efi/efi_main.o
 UEFI_HELPER_OBJ := $(BUILD)/efi/uefi.o
+DISK_IMG := $(BUILD)/tristos_disk.img
 
 NASM ?= nasm
 CXX ?= g++
@@ -17,13 +18,20 @@ SHA256 ?= shasum -a 256
 MKFS_VFAT ?= mkfs.vfat
 MMD ?= mmd
 MCOPY ?= mcopy
+CARGO ?= cargo
+DOTNET ?= dotnet
+
+# Set USE_RUST=1 (or auto-detected when cargo is available with rust-src) to link Rust trist_codecs
+USE_RUST ?= 0
+RUST_LIB := rust/trist_codecs/target/x86_64-tristos/release/libtrist_codecs.a
 
 CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel -Iboot/efi
 EFI_CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel -Iboot/efi
 EFI_LDFLAGS := -nostdlib -Wl,--subsystem,10 -e efi_main
 LDFLAGS := -nostdlib -T kernel/linker.ld
 
-KERNEL_MAX_BYTES := 131072
+# 384 sectors = 196608 bytes (matches KERNEL_TOTAL_SECTORS in boot/stage2.asm)
+KERNEL_MAX_BYTES := 196608
 
 KERNEL_OBJECTS := \
 	$(BUILD)/main.o \
@@ -35,6 +43,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/version.o \
 	$(BUILD)/net.o \
 	$(BUILD)/pcb.o \
+	$(BUILD)/pmm.o \
 	$(BUILD)/texe.o \
 	$(BUILD)/vm.o \
 	$(BUILD)/clock.o \
@@ -58,17 +67,30 @@ KERNEL_OBJECTS := \
 	$(BUILD)/panic.o \
 	$(BUILD)/drivers/keyboard.o \
 	$(BUILD)/drivers/e1000.o \
+	$(BUILD)/drivers/pci.o \
+	$(BUILD)/drivers/ata.o \
+	$(BUILD)/drivers/serial.o \
+	$(BUILD)/arch/x86_64/gdt.o \
+	$(BUILD)/arch/x86_64/idt.o \
+	$(BUILD)/arch/x86_64/idt_asm.o \
 	$(BUILD)/arch/x86_64/task_switch.o \
 	$(BUILD)/arch/x86_64/task_switch_asm.o
 
+ifeq ($(USE_RUST),1)
+CODEC_LIBS := $(RUST_LIB)
+else
+KERNEL_OBJECTS += $(BUILD)/codecs_cpp.o
+CODEC_LIBS :=
+endif
+
 DEPS := $(KERNEL_OBJECTS:.o=.d) $(EFI_OBJ:.o=.d) $(UEFI_HELPER_OBJ:.o=.d)
 
-.PHONY: all clean run run-uefi smoke-test checksum
+.PHONY: all clean run run-net run-uefi smoke-test checksum rust-codecs tools disk
 
 all: $(ISO)
 
 $(BUILD):
-	mkdir -p $(BUILD) $(BUILD)/arch/x86_64 $(BUILD)/efi
+	mkdir -p $(BUILD) $(BUILD)/arch/x86_64 $(BUILD)/drivers $(BUILD)/efi
 
 $(BUILD)/boot.bin: boot/boot.asm | $(BUILD)
 	$(NASM) -f bin $< -o $@
@@ -77,10 +99,23 @@ $(BUILD)/stage2.bin: boot/stage2.asm | $(BUILD)
 	$(NASM) -f bin $< -o $@
 
 $(BUILD)/%.o: kernel/%.cpp | $(BUILD)
+	mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: kernel/%.asm | $(BUILD)
+	mkdir -p $(dir $@)
 	$(NASM) -f elf64 $< -o $@
+
+$(RUST_LIB): rust/trist_codecs/src/lib.rs rust/trist_codecs/Cargo.toml
+	cd rust/trist_codecs && $(CARGO) build --release -Z build-std=core --target x86_64-tristos.json
+
+rust-codecs: $(RUST_LIB)
+
+tools:
+	$(DOTNET) build tools/TristStudio/TristStudio.csproj -c Release
+
+disk: tools | $(BUILD)
+	$(DOTNET) run --project tools/TristStudio/TristStudio.csproj -- mkdisk $(DISK_IMG) 16
 
 $(BUILD)/efi/efi_main.o: boot/efi/efi_main.cpp kernel/uefi.hpp boot/efi/uefi_boot.hpp | $(BUILD)
 	$(EFI_CXX) $(EFI_CXXFLAGS) -c $< -o $@
@@ -97,19 +132,19 @@ $(EFI_IMG): $(EFI_BIN) | $(BUILD)
 	$(MMD) -i $@ ::/EFI ::/EFI/BOOT
 	$(MCOPY) -i $@ $< ::/EFI/BOOT/BOOTX64.EFI
 
-$(BUILD)/kernel.elf: $(KERNEL_OBJECTS) kernel/linker.ld
-	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJECTS)
+$(BUILD)/kernel.elf: $(KERNEL_OBJECTS) $(CODEC_LIBS) kernel/linker.ld
+	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJECTS) $(CODEC_LIBS)
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
-	python3 -c "from pathlib import Path; p=Path('$@'); data=p.read_bytes(); cap=$(KERNEL_MAX_BYTES); raise SystemExit(f'kernel exceeds {cap} bytes') if len(data) > cap else p.write_bytes(data + bytes(cap - len(data)))"
+	python3 -c "from pathlib import Path; p=Path('$@'); data=p.read_bytes(); cap=$(KERNEL_MAX_BYTES); raise SystemExit(f'kernel exceeds {cap} bytes (got {len(data)})') if len(data) > cap else p.write_bytes(data + bytes(cap - len(data)))"
 
 $(BUILD)/boot.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 	cat $^ > $@
 
 $(ISO): $(BUILD)/boot.img $(EFI_IMG)
 	$(XORRISO) -as mkisofs \
-		-b boot.img -no-emul-boot -boot-load-size 273 -boot-info-table \
+		-b boot.img -no-emul-boot -boot-load-size 401 -boot-info-table \
 		-eltorito-alt-boot -e efiboot.img -no-emul-boot \
 		-o $@ $(BUILD)
 
@@ -118,10 +153,14 @@ checksum: $(ISO)
 	@cat $(CHECKSUMS)
 
 run: $(ISO)
-	$(QEMU) -cdrom $(ISO)
+	$(QEMU) -cdrom $(ISO) -m 256M -serial stdio
+
+run-net: $(ISO)
+	$(QEMU) -cdrom $(ISO) -m 256M -serial stdio \
+		-netdev user,id=n0 -device e1000,netdev=n0
 
 run-uefi: $(ISO)
-	$(QEMU) -bios /usr/share/ovmf/OVMF.fd -cdrom $(ISO)
+	$(QEMU) -bios /usr/share/ovmf/OVMF.fd -cdrom $(ISO) -m 256M -serial stdio
 
 smoke-test: $(ISO)
 	set -o pipefail; \

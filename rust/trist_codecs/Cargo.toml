@@ -1,0 +1,13 @@
+[package]
+name = "trist_codecs"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause AND Apache-2.0"
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true

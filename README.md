@@ -39,10 +39,12 @@ TristOS 3.9 is the application and platform foundation release. It adds:
 
 - NASM
 - GNU Make
-- A freestanding-capable x86-64 C++ compiler such as `g++` or `x86_64-elf-g++`
+- A freestanding-capable x86-64 C++ compiler (`g++` or `x86_64-elf-g++`)
 - GNU `ld` and `objcopy`
 - Python 3
 - QEMU (`qemu-system-x86_64`)
+- Optional Rust (`cargo` + `rust-src`, `make USE_RUST=1` to link `rust/trist_codecs` instead of the C++ fallback)
+- Optional .NET 8 SDK (`dotnet`, `make tools` / `make disk` for C# `tools/TristStudio`)
 - Optional UEFI image tools: `xorriso`, `mkfs.vfat`, `mtools`, and an x86-64 EFI compiler
 
 ## Build and run
