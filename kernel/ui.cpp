@@ -64,6 +64,7 @@ Window g_windows[kMaxWindows]{};
 int g_active_win = -1;
 bool g_start_menu_open = false;
 int g_start_sel = 0;
+int g_start_page = 0;
 bool g_desktop_running = false;
 ContactEntry g_contacts[kMaxContacts]{};
 bool g_contacts_loaded = false;
@@ -654,7 +655,7 @@ void render_desktop() {
     fill_rect(0, 0, kScreenW, 24, ' ', desk_attr);
 
     // 2. Desktop icons on left side
-    draw_text(2, 1, installer::running_in_lite_mode() ? "TristOS 4.0 LITE" : "TristOS 4.0 Desktop", desk_attr);
+    draw_text(2, 1, installer::running_in_lite_mode() ? "TristOS 4.1 LITE" : "TristOS 4.1 Desktop", desk_attr);
     draw_text(2, 3,  "[E] My Computer", desk_attr);
     draw_text(2, 5,  "[C] TristCmd", desk_attr);
     draw_text(2, 7,  "[W] Browser", desk_attr);
@@ -686,9 +687,9 @@ void render_desktop() {
         draw_text(44, 21, services::notification_body(), 0x1F, 32);
     }
 
-    // 5. Start Menu popup if open
+    // 5. Start Menu popup if open (2 pages supporting all TristOS 4.1 apps)
     if (g_start_menu_open) {
-        static constexpr const char* kStartItems[] = {
+        static constexpr const char* kStartPage0[] = {
             "File Explorer (tristexplorer)",
             "Command Prompt (tristcmd)",
             "Web Browser (webbrowser)",
@@ -703,14 +704,33 @@ void render_desktop() {
             "Certificate Manager (certmgr)",
             "Settings (settings.texe)",
             "Install / Update TristOS",
-            "Lock Workstation",
-            "Shut Down TristOS"
+            "More Apps 4.1 -> (Page 2)",
+            "Shut Down / Lock -> (Page 2)"
         };
-        draw_box(0, 6, 33, 18, 0x70, " TristOS Start Menu ", 0x1F, false);
+        static constexpr const char* kStartPage1[] = {
+            "<- Back to Main Menu (Page 1)",
+            "Paint Studio (paint.texe)",
+            "Device Manager (devmgr.texe)",
+            "Music & Audio (music.texe)",
+            "Hex & Sector Edit (hexedit)",
+            "Network Suite (nettools.texe)",
+            "Hash & Base64 (hashutil.texe)",
+            "Clock & Timer (clockapp.texe)",
+            "Arcade Games (games.texe)",
+            "Trist Store (store.texe)",
+            "OTA Updates (otaupdate.texe)",
+            "Disk Manager (diskmgmt.texe)",
+            "Lock Workstation (locksystem)",
+            "Shut Down TristOS",
+            " ",
+            " "
+        };
+        const char* const* items = (g_start_page == 0) ? kStartPage0 : kStartPage1;
+        draw_box(0, 6, 33, 18, 0x70, (g_start_page == 0) ? " TristOS 4.1 Start " : " TristOS 4.1 Apps (Pg 2) ", 0x1F, false);
         for (int i = 0; i < 16; ++i) {
             const uint8_t attr = (i == g_start_sel) ? 0x1F : 0x70;
             fill_rect(1, 7 + i, 31, 1, ' ', attr);
-            draw_text(2, 7 + i, kStartItems[i], attr, 30);
+            draw_text(2, 7 + i, items[i], attr, 30);
         }
     }
 
@@ -1046,27 +1066,56 @@ void handle_window_key(Window& win, char ch) {
 }
 
 void execute_start_menu_item(int idx) {
+    if (g_start_page == 0) {
+        if (idx == 14 || idx == 15) {
+            g_start_page = 1;
+            g_start_sel = (idx == 15) ? 10 : 1;
+            return;
+        }
+        g_start_menu_open = false;
+        switch (idx) {
+            case 0: open_app_window(AppKind::FileExplorer); break;
+            case 1:
+                leave_gui_for_prompt();
+                shell::run();
+                break;
+            case 2: run_external_texe_from_gui("webbrowser.texe"); break;
+            case 3: run_external_texe_from_gui("texteditor.texe"); break;
+            case 4: open_app_window(AppKind::Calculator); break;
+            case 5: open_app_window(AppKind::ControlPanel); break;
+            case 6: open_app_window(AppKind::TaskManager); break;
+            case 7: open_app_window(AppKind::EventViewer); break;
+            case 8: open_app_window(AppKind::Defender); break;
+            case 9: open_app_window(AppKind::Backup); break;
+            case 10: open_app_window(AppKind::Calendar); open_app_window(AppKind::Contacts); break;
+            case 11: run_external_texe_from_gui("certmgr.texe"); break;
+            case 12: run_external_texe_from_gui("settings.texe"); break;
+            case 13: run_external_texe_from_gui("setup.texe"); break;
+        }
+        return;
+    }
+
+    if (idx == 0) {
+        g_start_page = 0;
+        g_start_sel = 0;
+        return;
+    }
     g_start_menu_open = false;
+    g_start_page = 0;
     switch (idx) {
-        case 0: open_app_window(AppKind::FileExplorer); break;
-        case 1:
-            leave_gui_for_prompt();
-            shell::run();
-            break;
-        case 2: run_external_texe_from_gui("webbrowser.texe"); break;
-        case 3: run_external_texe_from_gui("texteditor.texe"); break;
-        case 4: open_app_window(AppKind::Calculator); break;
-        case 5: open_app_window(AppKind::ControlPanel); break;
-        case 6: open_app_window(AppKind::TaskManager); break;
-        case 7: open_app_window(AppKind::EventViewer); break;
-        case 8: open_app_window(AppKind::Defender); break;
-        case 9: open_app_window(AppKind::Backup); break;
-        case 10: open_app_window(AppKind::Calendar); open_app_window(AppKind::Contacts); break;
-        case 11: run_external_texe_from_gui("certmgr.texe"); break;
-        case 12: run_external_texe_from_gui("settings.texe"); break;
-        case 13: run_external_texe_from_gui("setup.texe"); break;
-        case 14: run_external_texe_from_gui("locksystem.texe"); break;
-        case 15:
+        case 1: run_external_texe_from_gui("paint.texe"); break;
+        case 2: run_external_texe_from_gui("devmgr.texe"); break;
+        case 3: run_external_texe_from_gui("music.texe"); break;
+        case 4: run_external_texe_from_gui("hexedit.texe"); break;
+        case 5: run_external_texe_from_gui("nettools.texe"); break;
+        case 6: run_external_texe_from_gui("hashutil.texe"); break;
+        case 7: run_external_texe_from_gui("clockapp.texe"); break;
+        case 8: run_external_texe_from_gui("games.texe"); break;
+        case 9: run_external_texe_from_gui("store.texe"); break;
+        case 10: run_external_texe_from_gui("otaupdate.texe"); break;
+        case 11: open_app_window(AppKind::DiskManager); break;
+        case 12: run_external_texe_from_gui("locksystem.texe"); break;
+        case 13:
             g_desktop_running = false;
             leave_gui_for_prompt();
             shell::execute_line("shutdown", nullptr);
@@ -1140,10 +1189,12 @@ void run_tristexplorer_shell() {
         }
 
         if (g_start_menu_open) {
+            const int max_item = (g_start_page == 0) ? 15 : 13;
             if (ch == 0x11 || ch == 'w' || ch == 'k') { if (g_start_sel > 0) --g_start_sel; }
-            else if (ch == 0x12 || ch == 's' || ch == 'j') { if (g_start_sel < 15) ++g_start_sel; }
+            else if (ch == 0x12 || ch == 's' || ch == 'j') { if (g_start_sel < max_item) ++g_start_sel; }
+            else if (ch == 0x13 || ch == 0x14 || ch == '\t') { g_start_page ^= 1; g_start_sel = 1; }
             else if (ch == '\n' || ch == '\r') { execute_start_menu_item(g_start_sel); }
-            else if (ch == 27 || ch == 0x15 || ch == ' ') { g_start_menu_open = false; }
+            else if (ch == 27 || ch == 0x15 || ch == ' ') { g_start_menu_open = false; g_start_page = 0; }
             render_desktop();
             continue;
         }

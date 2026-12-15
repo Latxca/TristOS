@@ -24,6 +24,10 @@ struct DriveProbe {
     char ntfs_label[32];
 };
 
+// Captures UEFI BOOTX64.EFI & KERNEL.BIN payloads staged in RAM by efi_main.cpp
+void capture_boot_images(uint64_t boot_info_ptr);
+bool uefi_esp_images_ready();
+
 // Returns true when booted from Live ISO/DVD/USB (Lite Mode) or when no internal
 // drive currently holds an installed TristOS system.
 bool is_lite_mode_boot();

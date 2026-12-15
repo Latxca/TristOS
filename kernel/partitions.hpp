@@ -102,11 +102,20 @@ Status find_free_span(trist::storage::BlockDevice* dev,
                       uint64_t* out_sector_count);
 Status format_mbr_partition_tristfs(trist::storage::BlockDevice* dev, uint8_t slot);
 
-// GPT inspection
+// GPT inspection & creation
 Status read_gpt_partitions(trist::storage::BlockDevice* dev,
                            GptPartitionInfo* out_list,
                            size_t max_entries,
                            size_t* out_count);
+
+// Creates Protective MBR + Primary/Backup GPT with:
+//   Partition 1: EFI System Partition (FAT32 ESP) starting at LBA 2048
+//   Partition 2: TristFS system partition for T:
+Status create_gpt_dual_layout(trist::storage::BlockDevice* dev,
+                              uint64_t esp_sectors,
+                              uint64_t* out_esp_start_lba,
+                              uint64_t* out_tristfs_start_lba,
+                              uint64_t* out_tristfs_sectors);
 
 const char* type_name(uint8_t type);
 const char* status_to_string(Status st);

@@ -77,6 +77,44 @@ bool match_sig8(const char* a, const char* b) {
     return true;
 }
 
+struct __attribute__((packed)) GptDiskEntry {
+    uint8_t  type_guid[16];
+    uint8_t  unique_guid[16];
+    uint64_t first_lba;
+    uint64_t last_lba;
+    uint64_t attributes;
+    uint16_t name_utf16[36];
+};
+static_assert(sizeof(GptDiskEntry) == 128, "GPT entry must be 128 bytes");
+
+uint32_t crc32_update(uint32_t crc, const void* data, size_t len) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= p[i];
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+        }
+    }
+    return crc;
+}
+
+void fill_guid_variant(uint8_t out[16], uint32_t seed) {
+    for (int i = 0; i < 16; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        out[i] = static_cast<uint8_t>((seed >> 24) & 0xFFu);
+    }
+    out[6] = static_cast<uint8_t>((out[6] & 0x0Fu) | 0x40u);
+    out[8] = static_cast<uint8_t>((out[8] & 0x3Fu) | 0x80u);
+}
+
+void set_utf16_name(uint16_t dst[36], const char* ascii) {
+    size_t i = 0;
+    for (; i < 35 && ascii && ascii[i] != '\0'; ++i) {
+        dst[i] = static_cast<uint8_t>(ascii[i]);
+    }
+    for (; i < 36; ++i) dst[i] = 0;
+}
+
 } // namespace
 
 Status read_mbr(trist::storage::BlockDevice* dev, MbrSector* out_mbr) {
@@ -347,6 +385,113 @@ Status read_gpt_partitions(trist::storage::BlockDevice* dev,
     }
 
     if (out_count) *out_count = found;
+    return Status::Ok;
+}
+
+Status create_gpt_dual_layout(trist::storage::BlockDevice* dev,
+                              uint64_t esp_sectors,
+                              uint64_t* out_esp_start_lba,
+                              uint64_t* out_tristfs_start_lba,
+                              uint64_t* out_tristfs_sectors) {
+    if (!dev || dev->info().block_count < 8192ULL) return Status::OverlapOrOutOfRange;
+
+    const uint64_t total_lba = dev->info().block_count;
+    const uint64_t first_usable = kDefaultBootReserveSectors; // LBA 2048
+    const uint64_t last_usable = total_lba - 34ULL;          // Room for 32 backup entries + backup header
+
+    if (esp_sectors == 0) {
+        esp_sectors = (total_lba >= 163840ULL) ? 69632ULL : (last_usable - first_usable) / 3ULL;
+    }
+    if (first_usable + esp_sectors + 2048ULL > last_usable) {
+        return Status::OverlapOrOutOfRange;
+    }
+
+    const uint64_t esp_first = first_usable;
+    const uint64_t esp_last = esp_first + esp_sectors - 1ULL;
+    const uint64_t tr_first = esp_last + 1ULL;
+    const uint64_t tr_last = last_usable;
+
+    // 1. Write Protective MBR (LBA 0)
+    MbrSector pmbr{};
+    pmbr.entries[0].boot_indicator = 0x00u;
+    pmbr.entries[0].type = kTypeGptProtect;
+    pmbr.entries[0].start_chs[0] = 0x00u; pmbr.entries[0].start_chs[1] = 0x02u; pmbr.entries[0].start_chs[2] = 0x00u;
+    encode_chs_sentinel(pmbr.entries[0].end_chs);
+    pmbr.entries[0].start_lba = 1u;
+    pmbr.entries[0].sector_count = (total_lba - 1ULL > 0xFFFFFFFFULL)
+                                       ? 0xFFFFFFFFu
+                                       : static_cast<uint32_t>(total_lba - 1ULL);
+    if (write_mbr(dev, pmbr) != Status::Ok) return Status::IoError;
+
+    // 2. Build Partition 1 (ESP) + Partition 2 (TristFS T:) entries
+    // EFI System GUID: {C12A7328-F81F-11D2-BA4B-00A0C93EC93B}
+    static constexpr uint8_t kEspTypeGuid[16] = {
+        0x28,0x73,0x2A,0xC1, 0x1F,0xF8, 0xD2,0x11, 0xBA,0x4B, 0x00,0xA0,0xC9,0x3E,0xC9,0x3B
+    };
+    // Microsoft Basic Data GUID: {EBD0A0A2-B9E5-4433-87C0-68B6B72699C7}
+    static constexpr uint8_t kDataTypeGuid[16] = {
+        0xA2,0xA0,0xD0,0xEB, 0xE5,0xB9, 0x33,0x44, 0x87,0xC0, 0x68,0xB6,0xB7,0x26,0x99,0xC7
+    };
+
+    GptDiskEntry ent0{};
+    copy_bytes(ent0.type_guid, kEspTypeGuid, 16);
+    fill_guid_variant(ent0.unique_guid, 0x54524553u);
+    ent0.first_lba = esp_first;
+    ent0.last_lba = esp_last;
+    set_utf16_name(ent0.name_utf16, "TristOS ESP");
+
+    GptDiskEntry ent1{};
+    copy_bytes(ent1.type_guid, kDataTypeGuid, 16);
+    fill_guid_variant(ent1.unique_guid, 0x54524653u);
+    ent1.first_lba = tr_first;
+    ent1.last_lba = tr_last;
+    set_utf16_name(ent1.name_utf16, "TristOS T:");
+
+    // 3. Write Primary (LBA 2..33) & Backup (total_lba-33 .. total_lba-2) partition entry arrays + CRC32
+    uint32_t array_crc = 0xFFFFFFFFu;
+    const uint64_t backup_arr_lba = total_lba - 33ULL;
+    for (uint32_t sec_idx = 0; sec_idx < 32u; ++sec_idx) {
+        uint8_t buf[512]{};
+        if (sec_idx == 0) {
+            copy_bytes(buf + 0, &ent0, sizeof(ent0));
+            copy_bytes(buf + 128, &ent1, sizeof(ent1));
+        }
+        array_crc = crc32_update(array_crc, buf, sizeof(buf));
+        if (dev->write_blocks(2ULL + sec_idx, 1, buf) != trist::storage::Status::Ok) return Status::IoError;
+        if (dev->write_blocks(backup_arr_lba + sec_idx, 1, buf) != trist::storage::Status::Ok) return Status::IoError;
+    }
+    array_crc = ~array_crc;
+
+    // 4. Write Primary GPT Header (LBA 1) and Backup GPT Header (total_lba - 1)
+    auto write_gpt_hdr = [&](uint64_t self_lba, uint64_t alt_lba, uint64_t arr_lba) -> bool {
+        uint8_t sec[512]{};
+        auto* hdr = reinterpret_cast<GptHeader*>(sec);
+        const char* sig = "EFI PART";
+        for (int i = 0; i < 8; ++i) hdr->signature[i] = sig[i];
+        hdr->revision = 0x00010000u;
+        hdr->header_size = 92u;
+        hdr->header_crc32 = 0u;
+        hdr->reserved = 0u;
+        hdr->current_lba = self_lba;
+        hdr->backup_lba = alt_lba;
+        hdr->first_usable_lba = first_usable;
+        hdr->last_usable_lba = last_usable;
+        fill_guid_variant(hdr->disk_guid, 0x54524750u);
+        hdr->partition_entry_lba = arr_lba;
+        hdr->num_partition_entries = 128u;
+        hdr->sizeof_partition_entry = 128u;
+        hdr->partition_array_crc32 = array_crc;
+        hdr->header_crc32 = ~crc32_update(0xFFFFFFFFu, hdr, 92u);
+        return dev->write_blocks(self_lba, 1, sec) == trist::storage::Status::Ok;
+    };
+
+    if (!write_gpt_hdr(1ULL, total_lba - 1ULL, 2ULL)) return Status::IoError;
+    if (!write_gpt_hdr(total_lba - 1ULL, 1ULL, backup_arr_lba)) return Status::IoError;
+    (void)dev->flush();
+
+    if (out_esp_start_lba) *out_esp_start_lba = esp_first;
+    if (out_tristfs_start_lba) *out_tristfs_start_lba = tr_first;
+    if (out_tristfs_sectors) *out_tristfs_sectors = (tr_last - tr_first + 1ULL);
     return Status::Ok;
 }
 

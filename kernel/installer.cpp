@@ -10,6 +10,8 @@
 #include "partitions.hpp"
 #include "services.hpp"
 #include "texe.hpp"
+#include "uefi_boot.hpp"
+#include "uefi_esp.hpp"
 #include "users.hpp"
 #include "version.hpp"
 
@@ -23,6 +25,11 @@ inline constexpr uint64_t kKernelBinAddr  = 0x10000ULL;
 inline constexpr size_t   kKernelBinBytes = 393216; // 768 sectors (matches stage2.asm)
 
 bool g_lite_mode_active = false;
+bool g_uefi_boot = false;
+const uint8_t* g_uefi_efi_ptr = nullptr;
+size_t g_uefi_efi_size = 0;
+const uint8_t* g_uefi_kernel_ptr = nullptr;
+size_t g_uefi_kernel_size = 0;
 
 void cstr_copy(char* dst, size_t cap, const char* src) {
     if (!dst || cap == 0) return;
@@ -203,6 +210,9 @@ void ensure_system_entries(fs::Volume* vol) {
         ensure_file(system_dir->inode, "eventviewer.texe", false, true, users::kGroupAdmins);
         ensure_file(system_dir->inode, "backup.texe", false, true, users::kGroupAdmins);
         ensure_file(system_dir->inode, "setup.texe", true, true, users::kGroupAdmins);
+        ensure_file(system_dir->inode, "devmgr.texe", false, true, users::kGroupAdmins);
+        ensure_file(system_dir->inode, "nettools.texe", false, true, users::kGroupAdmins);
+        ensure_file(system_dir->inode, "otaupdate.texe", false, true, users::kGroupAdmins);
     }
 
     if (users_dir != nullptr) {
@@ -216,6 +226,13 @@ void ensure_system_entries(fs::Volume* vol) {
         ensure_file(programs_dir->inode, "camera.texe", false, false, users::kGroupAdmins);
         ensure_file(programs_dir->inode, "calendar.texe", false, false, users::kGroupAdmins);
         ensure_file(programs_dir->inode, "contacts.texe", false, false, users::kGroupAdmins);
+        ensure_file(programs_dir->inode, "paint.texe", false, false, users::kGroupAdmins);
+        ensure_file(programs_dir->inode, "music.texe", false, false, users::kGroupAdmins);
+        ensure_file(programs_dir->inode, "hexedit.texe", false, false, users::kGroupAdmins);
+        ensure_file(programs_dir->inode, "hashutil.texe", false, false, users::kGroupAdmins);
+        ensure_file(programs_dir->inode, "clockapp.texe", false, false, users::kGroupAdmins);
+        ensure_file(programs_dir->inode, "games.texe", false, false, users::kGroupAdmins);
+        ensure_file(programs_dir->inode, "store.texe", false, false, users::kGroupAdmins);
     }
     if (program_data_dir != nullptr) {
         ensure_dir(program_data_dir->inode, "Shared", users::kGroupUsers);
@@ -223,7 +240,7 @@ void ensure_system_entries(fs::Volume* vol) {
             fs::FileHandle* readme_h = nullptr;
             if (fs::open(vol, "/ProgramData/Shared/readme.txt",
                          fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &readme_h) == fs::Status::Ok) {
-                const char msg[] = "Welcome to TristOS 4.0! Try: RUN sysprobe.texe, EDIT, CALC, NETSAFETY, PING, HTTP.\n";
+                const char msg[] = "Welcome to TristOS 4.1! Try: PAINT, DEVMGR, MUSIC, HEX, NETTOOLS, HASH, TIMER, GAMES, NTFS, HWINFO.\n";
                 size_t w = 0;
                 (void)fs::write(vol, readme_h, sizeof(msg) - 1, msg, &w);
                 (void)fs::close(vol, readme_h);
@@ -299,18 +316,52 @@ void do_fresh_install(const DriveProbe probes[kMaxInstallTargets], size_t count)
     }
 
     storage::BlockDevice* target = probes[idx].device;
+    const bool has_uefi_imgs = uefi_esp_images_ready();
     console_write_line("");
     console_write_line("Partitioning mode for target drive:");
-    console_write_line("  [A] Automatic MBR Partition (1 MiB boot/kernel + Partition 1 T: Active)");
+    if (has_uefi_imgs) {
+        console_write_line("  [U] Automatic UEFI GPT (FAT32 ESP BOOTX64.EFI+KERNEL.BIN + TristFS T:) (Recommended)");
+    }
+    console_write_line("  [A] Automatic Legacy MBR (1 MiB boot/kernel + Partition 1 T: Active)");
     console_write_line("  [M] Manual Partition Manager (DiskPart: create/delete/size partitions)");
-    console_write("mode [A/M]> ");
+    console_write(has_uefi_imgs ? "mode [U/A/M]> " : "mode [A/M]> ");
     char pmode[8]{};
     console_read_line(pmode, sizeof(pmode));
 
     uint64_t install_offset_bytes = partitions::kDefaultBootReserveSectors * 512ULL;
     uint8_t chosen_slot = 0;
+    bool use_gpt_uefi = false;
 
-    if (pmode[0] == 'm' || pmode[0] == 'M') {
+    if (has_uefi_imgs && (pmode[0] == 'u' || pmode[0] == 'U' || pmode[0] == '\0')) {
+        use_gpt_uefi = true;
+        console_write("WARNING: This will write a fresh GPT partition table on ");
+        console_write(target->info().name);
+        console_write_line(" (ESP + T:).");
+        console_write("Type YES to install: ");
+        char confirm[16]{};
+        console_read_line(confirm, sizeof(confirm));
+        if (!cstr_eq(confirm, "YES")) {
+            console_write_line("Installation cancelled.");
+            return;
+        }
+
+        uint64_t esp_lba = 0, tr_lba = 0, tr_secs = 0;
+        console_write_line("  [1/4] Creating GPT partition layout (ESP + TristFS T:)...");
+        if (partitions::create_gpt_dual_layout(target, 0, &esp_lba, &tr_lba, &tr_secs) != partitions::Status::Ok ||
+            tr_lba <= esp_lba) {
+            console_write_line("ERROR: Failed creating GPT layout.");
+            return;
+        }
+        const uint64_t esp_secs = tr_lba - esp_lba;
+        console_write_line("  [2/4] Formatting FAT32 ESP & writing /EFI/BOOT/BOOTX64.EFI + KERNEL.BIN...");
+        if (!uefi_esp::format_and_populate(target, esp_lba, esp_secs,
+                                           g_uefi_efi_ptr, g_uefi_efi_size,
+                                           g_uefi_kernel_ptr, g_uefi_kernel_size)) {
+            console_write_line("ERROR: Failed populating UEFI EFI System Partition.");
+            return;
+        }
+        install_offset_bytes = tr_lba * 512ULL;
+    } else if (pmode[0] == 'm' || pmode[0] == 'M') {
         partitions::run_diskpart_cli();
         partitions::MbrSector mbr{};
         if (partitions::read_mbr(target, &mbr) != partitions::Status::Ok) {
@@ -360,9 +411,13 @@ void do_fresh_install(const DriveProbe probes[kMaxInstallTargets], size_t count)
         install_offset_bytes = partitions::kDefaultBootReserveSectors * 512ULL;
     }
 
-    if (!write_boot_sectors_to_disk(target)) {
-        console_write_line("ERROR: Failed writing bootloader/kernel to disk.");
-        return;
+    if (!use_gpt_uefi) {
+        if (!write_boot_sectors_to_disk(target)) {
+            console_write_line("ERROR: Failed writing bootloader/kernel to disk.");
+            return;
+        }
+    } else {
+        console_write_line("  [3/4] UEFI GPT protective MBR active (skipping legacy LBA 1..400 overwrite).");
     }
 
     console_write_line("  [4/4] Formatting T: (TristFS) and installing system files...");
@@ -438,7 +493,21 @@ void do_upgrade_install(const DriveProbe probes[kMaxInstallTargets], size_t coun
     console_write(" to ");
     console_write_line(version::kVersion);
 
-    if (dp.legacy_offset_zero) {
+    partitions::MbrSector upg_mbr{};
+    const bool is_gpt = (partitions::read_mbr(dp.device, &upg_mbr) == partitions::Status::Ok &&
+                         partitions::is_gpt_protective_mbr(upg_mbr));
+    if (is_gpt) {
+        if (uefi_esp_images_ready()) {
+            partitions::GptPartitionInfo gpt[4]{};
+            size_t gcnt = 0;
+            if (partitions::read_gpt_partitions(dp.device, gpt, 4, &gcnt) == partitions::Status::Ok && gcnt >= 1) {
+                console_write_line("Updating UEFI GPT EFI System Partition (BOOTX64.EFI + KERNEL.BIN)...");
+                (void)uefi_esp::format_and_populate(dp.device, gpt[0].first_lba, gpt[0].sector_count(),
+                                                    g_uefi_efi_ptr, g_uefi_efi_size,
+                                                    g_uefi_kernel_ptr, g_uefi_kernel_size);
+            }
+        }
+    } else if (dp.legacy_offset_zero) {
         console_write_line("Note: Legacy LBA-0 volume detected; updating system files & config in-place without overwriting LBA 0.");
     } else {
         if (!write_boot_sectors_to_disk(dp.device)) {
@@ -466,6 +535,32 @@ void do_upgrade_install(const DriveProbe probes[kMaxInstallTargets], size_t coun
 }
 
 } // namespace
+
+void capture_boot_images(uint64_t boot_info_ptr) {
+    g_uefi_boot = false;
+    g_uefi_efi_ptr = nullptr;
+    g_uefi_efi_size = 0;
+    g_uefi_kernel_ptr = nullptr;
+    g_uefi_kernel_size = 0;
+    if (boot_info_ptr == 0) return;
+
+    const auto* bi = reinterpret_cast<const trist::uefi::BootInfo*>(boot_info_ptr);
+    if (bi->magic != trist::uefi::kBootInfoMagic) return;
+    g_uefi_boot = true;
+    if (bi->efi_loader_addr != 0 && bi->efi_loader_size > 0) {
+        g_uefi_efi_ptr = reinterpret_cast<const uint8_t*>(bi->efi_loader_addr);
+        g_uefi_efi_size = static_cast<size_t>(bi->efi_loader_size);
+    }
+    if (bi->kernel_file_addr != 0 && bi->kernel_size > 0) {
+        g_uefi_kernel_ptr = reinterpret_cast<const uint8_t*>(bi->kernel_file_addr);
+        g_uefi_kernel_size = static_cast<size_t>(bi->kernel_size);
+    }
+}
+
+bool uefi_esp_images_ready() {
+    return g_uefi_boot && g_uefi_efi_ptr != nullptr && g_uefi_efi_size > 0 &&
+           g_uefi_kernel_ptr != nullptr && g_uefi_kernel_size > 0;
+}
 
 bool is_lite_mode_boot() {
     const uint8_t force_lite = *reinterpret_cast<const volatile uint8_t*>(0x7BFD);

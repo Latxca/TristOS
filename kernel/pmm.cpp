@@ -166,6 +166,19 @@ void init(uint64_t boot_info_ptr) {
         mark_range_used(0x00100000ULL, 16ULL * 1024 * 1024);
     }
 
+    // Reserve pristine UEFI-staged KERNEL.BIN & BOOTX64.EFI payloads for setup.texe ESP installer
+    if (boot_info_ptr != 0) {
+        const auto* bi = reinterpret_cast<const trist::uefi::BootInfo*>(boot_info_ptr);
+        if (bi->magic == trist::uefi::kBootInfoMagic) {
+            if (bi->kernel_file_addr != 0 && bi->kernel_size > 0) {
+                mark_range_used(bi->kernel_file_addr, bi->kernel_size);
+            }
+            if (bi->efi_loader_addr != 0 && bi->efi_loader_size > 0) {
+                mark_range_used(bi->efi_loader_addr, bi->efi_loader_size);
+            }
+        }
+    }
+
     // Wire virtual memory subsystem to boot CR3 and PMM frame allocator
     trist::vm::Config vm_cfg{};
     vm_cfg.kernel_cr3_phys = trist::vm::current_cr3();
