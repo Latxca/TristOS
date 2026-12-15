@@ -1,0 +1,3 @@
+# TristOS trusted Ed25519 signing keys (OpenSSH allowed_signers)
+# Fingerprint: SHA256:kCEfpq1Sv4JnWi0RWTh5lImoHv805ul+WL0PLnewcXw
+latxca-tristos namespaces="file,git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOBesWkG+8d24zuIrpC0q0TcPp6s9f9qn0FyYG9FOW+J latxca-tristos

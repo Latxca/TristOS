@@ -58,3 +58,20 @@ Because **TristOS** separates Ring 0 kernel execution from Ring 3 user-mode appl
 * **Initial Acknowledgment:** Within **3 business days** of receiving your report.
 * **Triage & Severity Assessment:** Within **7 days**, including confirmation of whether the issue reproduces on `main`.
 * **Patch & Coordinated Disclosure:** Once a fix is verified and merged into `main`, a public GitHub Security Advisory will be published crediting the reporter (unless anonymity is requested). We ask that you hold off on public disclosure until a patch is released or **90 days** have passed since initial report.
+
+---
+
+## Source & Release Verification
+
+Official TristOS source manifests (`CHECKSUMS.sha256`), build checksums (`build/SHA256SUMS`), and signed Git commits/tags are verified against the trusted maintainer key listed in [allowed_signers](allowed_signers):
+
+* **Signer Identity:** `latxca-tristos`
+* **Key Type / Fingerprint:** `ssh-ed25519` — `SHA256:kCEfpq1Sv4JnWi0RWTh5lImoHv805ul+WL0PLnewcXw`
+
+To verify a signed source manifest or ISO checksum:
+```sh
+ssh-keygen -Y verify -f allowed_signers -I latxca-tristos -n file -s CHECKSUMS.sha256.sig < CHECKSUMS.sha256
+# or via Makefile:
+make verify-source
+make verify
+```
