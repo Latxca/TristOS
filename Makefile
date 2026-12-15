@@ -1,6 +1,12 @@
 BUILD := build
 ISO := $(BUILD)/tristos.iso
 CHECKSUMS := $(BUILD)/SHA256SUMS
+ISO_SIG := $(CHECKSUMS).sig
+SOURCE_CHECKSUMS := CHECKSUMS.sha256
+SOURCE_SIG := CHECKSUMS.sha256.sig
+ALLOWED_SIGNERS := allowed_signers
+SIGNER_ID ?= latxca-tristos
+SIGNING_KEY ?= ~/.ssh/id_ed25519
 EFI_IMG := $(BUILD)/efiboot.img
 EFI_BIN := $(BUILD)/BOOTX64.EFI
 EFI_OBJ := $(BUILD)/efi/efi_main.o
@@ -15,6 +21,7 @@ OBJCOPY ?= objcopy
 XORRISO ?= xorriso
 QEMU ?= qemu-system-x86_64
 SHA256 ?= shasum -a 256
+SSH_KEYGEN ?= ssh-keygen
 MKFS_VFAT ?= mkfs.vfat
 MMD ?= mmd
 MCOPY ?= mcopy
@@ -30,8 +37,8 @@ EFI_CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-p
 EFI_LDFLAGS := -nostdlib -Wl,--subsystem,10 -e efi_main
 LDFLAGS := -nostdlib -T kernel/linker.ld
 
-# 384 sectors = 196608 bytes (matches KERNEL_TOTAL_SECTORS in boot/stage2.asm)
-KERNEL_MAX_BYTES := 196608
+# 768 sectors = 393216 bytes (matches KERNEL_TOTAL_SECTORS in boot/stage2.asm)
+KERNEL_MAX_BYTES := 393216
 
 KERNEL_OBJECTS := \
 	$(BUILD)/main.o \
@@ -71,6 +78,14 @@ KERNEL_OBJECTS := \
 	$(BUILD)/panic.o \
 	$(BUILD)/drivers/keyboard.o \
 	$(BUILD)/drivers/e1000.o \
+	$(BUILD)/drivers/fb_console.o \
+	$(BUILD)/drivers/hp_stream.o \
+	$(BUILD)/drivers/sdhci.o \
+	$(BUILD)/drivers/xhci.o \
+	$(BUILD)/drivers/intel_uhd.o \
+	$(BUILD)/drivers/rtl8822be.o \
+	$(BUILD)/drivers/hda.o \
+	$(BUILD)/drivers/power.o \
 	$(BUILD)/drivers/pci.o \
 	$(BUILD)/drivers/ata.o \
 	$(BUILD)/drivers/serial.o \
@@ -89,7 +104,7 @@ endif
 
 DEPS := $(KERNEL_OBJECTS:.o=.d) $(EFI_OBJ:.o=.d) $(UEFI_HELPER_OBJ:.o=.d)
 
-.PHONY: all clean run run-net run-uefi smoke-test checksum rust-codecs tools disk
+.PHONY: all clean run run-net run-install run-uefi smoke-test checksum source-checksum sign verify sign-source verify-source rust-codecs tools disk
 
 all: $(ISO)
 
@@ -130,11 +145,12 @@ $(BUILD)/efi/uefi.o: kernel/uefi.cpp kernel/uefi.hpp | $(BUILD)
 $(EFI_BIN): $(EFI_OBJ) $(UEFI_HELPER_OBJ)
 	$(EFI_CXX) $(EFI_CXXFLAGS) $^ -o $@ $(EFI_LDFLAGS)
 
-$(EFI_IMG): $(EFI_BIN) | $(BUILD)
+$(EFI_IMG): $(EFI_BIN) $(BUILD)/kernel.bin | $(BUILD)
 	rm -f $@
 	$(MKFS_VFAT) -C $@ 1440
-	$(MMD) -i $@ ::/EFI ::/EFI/BOOT
-	$(MCOPY) -i $@ $< ::/EFI/BOOT/BOOTX64.EFI
+	$(MMD) -i $@ ::/EFI ::/EFI/BOOT ::/EFI/TRISTOS
+	$(MCOPY) -i $@ $(EFI_BIN) ::/EFI/BOOT/BOOTX64.EFI
+	$(MCOPY) -i $@ $(BUILD)/kernel.bin ::/EFI/TRISTOS/KERNEL.BIN
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJECTS) $(CODEC_LIBS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJECTS) $(CODEC_LIBS)
@@ -148,13 +164,29 @@ $(BUILD)/boot.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 
 $(ISO): $(BUILD)/boot.img $(EFI_IMG)
 	$(XORRISO) -as mkisofs \
-		-b boot.img -no-emul-boot -boot-load-size 401 -boot-info-table \
+		-b boot.img -no-emul-boot -boot-load-size 785 -boot-info-table \
 		-eltorito-alt-boot -e efiboot.img -no-emul-boot \
 		-o $@ $(BUILD)
 
 checksum: $(ISO)
 	@$(SHA256) $(ISO) > $(CHECKSUMS)
 	@cat $(CHECKSUMS)
+
+source-checksum:
+	@find boot kernel apps lang rust tools Makefile README.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md $(ALLOWED_SIGNERS) tristosbootimg.jpeg -type f -not -name '.DS_Store' -not -path '*/target/*' -not -path '*/bin/*' -not -path '*/obj/*' | LC_ALL=C sort | xargs $(SHA256) > $(SOURCE_CHECKSUMS)
+	@echo "Wrote $(SOURCE_CHECKSUMS)"
+
+sign: checksum
+	$(SSH_KEYGEN) -Y sign -f $(SIGNING_KEY) -n file $(CHECKSUMS)
+
+verify:
+	$(SSH_KEYGEN) -Y verify -f $(ALLOWED_SIGNERS) -I $(SIGNER_ID) -n file -s $(ISO_SIG) < $(CHECKSUMS)
+
+sign-source: source-checksum
+	$(SSH_KEYGEN) -Y sign -f $(SIGNING_KEY) -n file $(SOURCE_CHECKSUMS)
+
+verify-source:
+	$(SSH_KEYGEN) -Y verify -f $(ALLOWED_SIGNERS) -I $(SIGNER_ID) -n file -s $(SOURCE_SIG) < $(SOURCE_CHECKSUMS)
 
 run: $(ISO)
 	$(QEMU) -cdrom $(ISO) -m 256M -serial stdio

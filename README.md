@@ -10,7 +10,14 @@ See [`LICENSE`](LICENSE) for the complete terms.
 
 TristOS 4.0 adds real hardware/OS subsystems, an interactive desktop shell, a Lite Mode USB/DVD installer & upgrader, and automated Network Safety:
 
-- **Network Safety (Anti-DDoS & Anti-Worm Auto-Disconnect)**: Per-second packet/SYN/ICMP/UDP/ARP flood detection, port-sweep & SMB/exploit payload inspection, immediate `e1000` hardware link/RX/TX disconnect, `eventlogd` security alerts, and manual `NETSAFETY reconnect`.
+- **Network Safety (Anti-DDoS & Anti-Worm Auto-Disconnect)**: Per-second packet/SYN/ICMP/UDP/ARP flood detection, port-sweep & SMB/exploit payload inspection, immediate `e1000` & `rtl8822be` Wi-Fi 5 hardware link/RX/TX disconnect, `eventlogd` security alerts, and manual `NETSAFETY reconnect`.
+- **HP Stream 14-cb1xx & Laptop Driver Suite**:
+  - **UEFI GOP Linear Framebuffer Console (`fb_console`)**: 8×16 font rendering across UEFI `1366×768` displays plus `EFILoad` (`\EFI\TRISTOS\KERNEL.BIN`) and full 4 GB DDR4 UEFI memory-map / SMBIOS parsing.
+  - **SDHCI 32 GB eMMC + Full-Size SD Card Reader (`sdhci`)**: Native MMIO host reset, `CMD0/CMD1/CMD8/CMD9/ACMD41` bring-up, `EXT_CSD` geometry, and block R/W registered in `trist::storage` and `setup.texe`.
+  - **Intel UHD Graphics 600 (`intel_uhd`)**: Display pipe inspection, DVMT shared-memory reporting, HDMI 1.4 hotplug check, and BLC PWM backlight control (`BRIGHTNESS`).
+  - **Realtek RTL8822BE Wi-Fi 5 & Bluetooth 4.2 (`rtl8822be`)**: PCIe Wi-Fi 5 DMA/MAC/RF driver integrated into `trist::net`, `WIFI` command, and Network Safety kill switch.
+  - **Intel xHCI USB 3.1 Gen 1 / 2.0 (`xhci`) & HDA Audio (`hda`)**: SuperSpeed/USB 2.0 port detection, Intel HDA `8086:3198` codec discovery, digital-mic privacy cutoff, and stereo/3.5 mm jack status.
+  - **ACPI FADT S5 Power, Reboot & 41 Wh Battery (`power`, `hp_stream`)**: Real laptop ACPI `PM1a_CNT_BLK` S5 shutdown, `RESET_REG`/`0xCF9` reboot, Gemini Lake 6 W TDP / thermal MSR readout, and battery/45 W AC telemetry (`HWINFO`, `BATTERY`).
 - **Lite Mode USB/DVD Installer & Updater (`setup.texe`)**: Booting from ISO/DVD/USB enters Lite Mode to fresh-install TristOS onto an internal HDD/SSD, upgrade existing installations while preserving `users.db` and `/Users/*`, or run a RAMDisk Live Desktop.
 - **Real Disk Installation & Partition Management (`partitions.cpp`, `diskpart`, `diskmgmt.texe`, `setup.texe`)**: MBR partition creation, deletion, active-boot flagging, overlap/bounds checks, TristFS partition formatting, GPT partition inspection, and automatic/manual partitioning during HDD/SSD installation (preserving the MBR partition table at LBA 0 bytes `446..509`).
 - **ACPI BGRT & `tristosbootimg` Boot Splash**: Probes ACPI `BGRT` for an OEM firmware boot logo and falls back to `tristosbootimg` above an animated loading circle when no OEM logo is present.
