@@ -7,8 +7,8 @@ Security updates and kernel/subsystem patches are provided for the active develo
 | Version / Branch | Architecture | Supported |
 | :--- | :--- | :--- |
 | `main` (Active Development) | x86-64 (Intel / AMD) | :white_check_mark: |
-| Latest Release (`v4.0`) | x86-64 (Intel / AMD) | :white_check_mark: |
-| `v3.9` and Older Releases / Legacy | All | :x: |
+| Latest Release (`v4.1`) | x86-64 (Intel / AMD) | :white_check_mark: |
+| `v4.0` and Older Releases / Legacy | All | :x: |
 
 ---
 
@@ -20,10 +20,11 @@ Because **TristOS** separates Ring 0 kernel execution from Ring 3 user-mode appl
 * **Kernel & Ring 0 Isolation (`T:\TristOS\System504\`):** Privilege escalation from Ring 3 to Ring 0, arbitrary kernel memory read/write, `int 0x80` syscall pointer/bounds validation (`is_user_range_valid`) bypasses, per-process PML4 isolation leaks, and kernel panics triggered by unprivileged user-mode code.
 * **Network Safety (Anti-DDoS & Anti-Worm Auto-Disconnect):** Bypasses of per-second flood thresholds (packet, SYN, ICMP, UDP, ARP), port-sweep / exploit-payload / SMB-worm detection, or failures to sever `e1000` RX/TX link state and lock out traffic when tripped.
 * **Executable Loaders (`.texe` and `.exe`):** Buffer overflows, integer overflows, malformed header parsing bugs, or signature-verification bypasses in the native `.texe` loader (`texe.cpp` / `invoker.cpp`) or `.exe` compatibility metadata.
+* **Trist Store & Over-the-Air (OTA) Updates (`store.texe` / `otaupdate.texe` / `updated.texe`):** SHA-256 package/kernel verification bypasses, HTTP path-traversal, or unauthorized unsigned installation when `allow_unsigned` is disabled.
 * **Certificate & Crypto Parsing (`certmgr.texe` / `trist_codecs` / ChaCha20 / SHA-256):** Out-of-bounds reads or crashes in ASN.1 DER / X.509 parsing, PEM decoding, or trust-store validation.
 * **Filesystem, Integrity & Access Control (`T:\`):** Bypasses of directory ownership, `system_sealed` protections, integrity-signature verification, or unauthorized writes to `T:\TristOS\System504\`, `T:\TristOS\Config\`, or another user's `T:\Users\<Username>\` profile (including `users.db`).
 * **Installer, Boot & Privacy Controls (`setup.texe` / UEFI / Settings):** Unintended internal-drive modification in Lite Mode without explicit user confirmation, UEFI Secure Boot image-policy bypasses, or camera/microphone privacy cutoff bypasses.
-* **Core System Services & Drivers (`T:\TristOS\Drivers\`):** Vulnerabilities in bundled system services (`defenderd`, `firewalld`, `securityd`, `eventlogd`, `netd`, etc.) or kernel-mode drivers (`e1000`, `ata`, `pci`, `keyboard`, `serial`).
+* **Core System Services & Drivers (`T:\TristOS\Drivers\`):** Vulnerabilities in bundled system services (`defenderd`, `firewalld`, `securityd`, `eventlogd`, `netd`, etc.) or kernel-mode drivers (`e1000`, `rtl8822be`, `sdhci`, `xhci`, `intel_uhd`, `hda`, `power`, `ata`, `pci`, `keyboard`, `serial`, `fb_console`).
 
 ### Out of Scope
 * Standard Ring 3 application crashes (e.g., null pointer dereference or page/protection fault inside a user-mode `.texe` app) that are properly caught by the IDT fault handler and terminated without affecting the kernel or other processes.

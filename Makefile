@@ -14,6 +14,7 @@ UEFI_HELPER_OBJ := $(BUILD)/efi/uefi.o
 DISK_IMG := $(BUILD)/tristos_disk.img
 
 NASM ?= nasm
+CC ?= gcc
 CXX ?= g++
 EFI_CXX ?= x86_64-w64-mingw32-g++
 LD ?= ld
@@ -32,6 +33,7 @@ DOTNET ?= dotnet
 USE_RUST ?= 0
 RUST_LIB := rust/trist_codecs/target/x86_64-tristos/release/libtrist_codecs.a
 
+CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel -Iboot/efi
 CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel -Iboot/efi
 EFI_CXXFLAGS := -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -mno-sse2 -Wall -Wextra -Werror -MMD -MP -Ikernel -Iboot/efi
 EFI_LDFLAGS := -nostdlib -Wl,--subsystem,10 -e efi_main
@@ -42,6 +44,8 @@ KERNEL_MAX_BYTES := 393216
 
 KERNEL_OBJECTS := \
 	$(BUILD)/main.o \
+	$(BUILD)/apps41.o \
+	$(BUILD)/c_runtime.o \
 	$(BUILD)/boot_logo.o \
 	$(BUILD)/crypto.o \
 	$(BUILD)/cursor.o \
@@ -51,6 +55,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/shell.o \
 	$(BUILD)/version.o \
 	$(BUILD)/net.o \
+	$(BUILD)/ntfs.o \
 	$(BUILD)/partitions.o \
 	$(BUILD)/pcb.o \
 	$(BUILD)/pmm.o \
@@ -60,6 +65,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/users.o \
 	$(BUILD)/settings.o \
 	$(BUILD)/storage.o \
+	$(BUILD)/store_ota.o \
 	$(BUILD)/devices.o \
 	$(BUILD)/audio.o \
 	$(BUILD)/certs.o \
@@ -74,6 +80,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/api.o \
 	$(BUILD)/fs_io.o \
 	$(BUILD)/uefi.o \
+	$(BUILD)/uefi_esp.o \
 	$(BUILD)/ui.o \
 	$(BUILD)/panic.o \
 	$(BUILD)/drivers/keyboard.o \
@@ -120,6 +127,10 @@ $(BUILD)/stage2.bin: boot/stage2.asm | $(BUILD)
 $(BUILD)/%.o: kernel/%.cpp | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: kernel/%.c | $(BUILD)
+	mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: kernel/%.asm | $(BUILD)
 	mkdir -p $(dir $@)
@@ -173,7 +184,7 @@ checksum: $(ISO)
 	@cat $(CHECKSUMS)
 
 source-checksum:
-	@find boot kernel apps lang rust tools Makefile README.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md $(ALLOWED_SIGNERS) tristosbootimg.jpeg -type f -not -name '.DS_Store' -not -path '*/target/*' -not -path '*/bin/*' -not -path '*/obj/*' | LC_ALL=C sort | xargs $(SHA256) > $(SOURCE_CHECKSUMS)
+	@find boot kernel apps lang rust tools licenses Makefile README.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md $(ALLOWED_SIGNERS) tristosbootimg.jpeg -type f -not -name '.DS_Store' -not -path '*/target/*' -not -path '*/bin/*' -not -path '*/obj/*' | LC_ALL=C sort | xargs $(SHA256) > $(SOURCE_CHECKSUMS)
 	@echo "Wrote $(SOURCE_CHECKSUMS)"
 
 sign: checksum

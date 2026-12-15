@@ -1,14 +1,28 @@
-# TristOS 4.0
+# TristOS 4.1
 
-TristOS is a freestanding x86-64 operating-system project written primarily in C++17, with NASM boot and architecture code, optional `#![no_std]` Rust codec/X.509 modules, and C# SDK tooling.
+TristOS is a freestanding x86-64 operating-system project written in **C++17**, **C11**, **NASM Assembly**, **`#![no_std]` Rust**, and **C# (.NET 8 SDK)** tooling.
 
 **Copyright (c) 2026 Aaron Sumler**  
 **License:** TristOS Proprietary Source-Available License  
-See [`LICENSE`](LICENSE) for the complete terms.
+See [`LICENSE`](LICENSE) for the complete terms and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) + [`licenses/`](licenses/) for third-party open-source licenses.
 
-## What is new in 4.0
+## What is new in 4.1
 
-TristOS 4.0 adds real hardware/OS subsystems, an interactive desktop shell, a Lite Mode USB/DVD installer & upgrader, and automated Network Safety:
+TristOS 4.1 builds on 4.0 with full UEFI GPT+FAT32 ESP disk installation, native NTFS 3.x support, HP Stream 14-cb1xx laptop drivers, C11 + Rust crypto/runtime modules, C# USB/NTFS/Texe SDK tools, and 8 new interactive applications:
+
+- **UEFI `AllocatePages` Staging & Bootable GPT/FAT32 ESP Installer (`efi_main.cpp`, `partitions.cpp`, `uefi_esp.cpp`, `setup.texe`)**: Safely stages `KERNEL.BIN` + `BOOTX64.EFI` via UEFI `AllocatePages` and installs a dual-partition GPT + FAT32 ESP + TristFS `T:` layout directly onto internal eMMC/SSD/HDD drives.
+- **8 New TristOS 4.1 Apps (`apps41.cpp`, `apps/*.texe`) & 2-Page Start Menu (`ui.cpp`)**:
+  - `paint.texe` (`PAINT`) — 32×10 interactive ASCII/pixel drawing studio with `T:` export
+  - `devmgr.texe` (`DEVMGR`) — Live PCI, HP Stream 14, eMMC/SDHCI, xHCI, UHD 600, Wi-Fi 5, HDA & battery tree
+  - `music.texe` (`MUSIC`) — Chiptune sequencer & Intel HDA speaker/mic cutoff studio
+  - `hexedit.texe` (`HEX`) — `T:` file and raw disk LBA sector hex inspector with C11 CRC32/Adler32
+  - `nettools.texe` (`NETTOOLS`) — ARP, DHCP, Wi-Fi 5, and Network Safety DDoS/worm diagnostics
+  - `hashutil.texe` (`HASH`) — Rust/C++ SHA-256, HMAC-SHA256, Base64, FNV-1a + C11 CRC32/RLE suite
+  - `clockapp.texe` (`TIMER`) — World clock, PIT millisecond stopwatch & audible countdown timer
+  - `games.texe` (`GAMES`) — Arcade with Grid Snake, Number Guess, and Reaction Test (C11 xorshift64)
+- **C11 Freestanding Runtime (`kernel/c_runtime.c`) & Expanded Rust Codecs (`rust/trist_codecs/src/lib.rs`)**: Added HMAC-SHA256, Base64 encode/decode, FNV-1a-64, CRC32, Adler32, RLE compression, xorshift64 PRNG, and hex formatting.
+- **C# `TristStudio` 4.1 (`tools/TristStudio/Program.cs`)**: Added `inspect-texe`, `inspect-ntfs`, `mkusb-esp`, `sha256`, `gen-store`, `gen-ota`, and `serve` (self-hosted HTTP server for Trist Store & OTA repos).
+- **Trist Store (`store.texe`, `STORE`) & Over-the-Air Updates (`otaupdate.texe`, `OTA`, `updated.texe`)**: Browse/sync app & game catalogs from custom self-hosted HTTP servers, verify SHA-256 package digests before writing to `T:\Programs\`, and download, verify, stage, and apply OTA OS kernel/EFI updates onto GPT FAT32 ESP or MBR disks.
 
 - **Network Safety (Anti-DDoS & Anti-Worm Auto-Disconnect)**: Per-second packet/SYN/ICMP/UDP/ARP flood detection, port-sweep & SMB/exploit payload inspection, immediate `e1000` & `rtl8822be` Wi-Fi 5 hardware link/RX/TX disconnect, `eventlogd` security alerts, and manual `NETSAFETY reconnect`.
 - **HP Stream 14-cb1xx & Laptop Driver Suite**:
@@ -188,7 +202,7 @@ VER LICENSE TIME EXIT
 
 ## Current limitations
 
-TristOS 4.0 is a freestanding development release, not a production operating system. The following areas still require hardware-specific or persistent implementations:
+TristOS 4.1 is a freestanding development release, not a production operating system. The following areas still require hardware-specific or persistent implementations:
 
 - Full Ring 3 launch, syscall entry, interrupt/exception recovery, and process scheduling.
 - Persistent filesystem journaling, complete Microsoft NTFS compatibility, and durable ACL storage.
