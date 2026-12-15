@@ -20,6 +20,7 @@
 #include "processes.hpp"
 #include "services.hpp"
 #include "storage.hpp"
+#include "store_ota.hpp"
 #include "video.hpp"
 
 namespace trist::shell {
@@ -647,6 +648,8 @@ void print_help() {
     out_line("  IPCONFIG / DHCP / PING / NSLOOKUP / SNTP / HTTP / NETSAFETY");
     out_line("  HWINFO / WIFI / BATTERY / CLIP");
     out_line("  NTFS [scan|ls|cat|copy] / BRIGHTNESS / CODECTEST / BOOTLOGO / BEEP");
+    out_line("  STORE [sync|server|install|remove] / OTA [check|download|apply|server|channel]");
+    out_line("  Apps 4.1: PAINT / DEVMGR / MUSIC / HEX / NETTOOLS / HASH / TIMER / GAMES / NOTEPAD");
     out_line("  INSTALL / SETUP     Launch TristOS Drive Installer & Updater (Lite Mode)");
     out_line("  LOCK                Lock workstation");
     out_line("  START / RUN <app>   Invoke a .texe binary (including Ring 3)");
@@ -745,7 +748,7 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         out_line(" Volume Serial Number is 5452-5354");
     } else if (str_eq_ci(cmd, "ver")) {
         if (g_ctx.on_version) g_ctx.on_version();
-        else out_line("TristOS [Version 4.0.0]");
+        else out_line("TristOS [Version 4.1.0]");
     } else if (str_eq_ci(cmd, "license")) {
         if (g_ctx.on_license) g_ctx.on_license();
     } else if (str_eq_ci(cmd, "date") || str_eq_ci(cmd, "time")) {
@@ -1027,6 +1030,71 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         } else {
             out_line("Usage: NTFS [scan | ls <vol> [path] | cat <vol> <path> | copy <vol> <src> <dst>]");
         }
+    } else if (str_eq_ci(cmd, "paint")) {
+        try_invoke_app("paint.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "devmgr")) {
+        try_invoke_app("devmgr.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "music")) {
+        try_invoke_app("music.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "hex") || str_eq_ci(cmd, "hexedit")) {
+        try_invoke_app("hexedit.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "nettools")) {
+        try_invoke_app("nettools.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "hash") || str_eq_ci(cmd, "hashutil")) {
+        try_invoke_app("hashutil.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "timer") || str_eq_ci(cmd, "clockapp")) {
+        try_invoke_app("clockapp.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "games") || str_eq_ci(cmd, "arcade")) {
+        try_invoke_app("games.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "store")) {
+        if (argc <= 1) {
+            try_invoke_app("store.texe", 0, nullptr);
+        } else if (str_eq_ci(argv[1], "sync")) {
+            (void)store_ota::sync_store_catalog();
+            const size_t n = store_ota::store_item_count();
+            for (size_t i = 0; i < n; ++i) {
+                const auto* it = store_ota::store_item(i);
+                if (!it) continue;
+                out("  "); out(it->kind == store_ota::ItemKind::Game ? "[GAME] " : "[APP]  ");
+                out(it->id); out("  "); out(it->installed ? "[INSTALLED] " : "");
+                out_line(it->title);
+            }
+        } else if (argc >= 3 && str_eq_ci(argv[1], "server")) {
+            store_ota::set_store_server_url(argv[2]);
+            out("Store server set to: "); out_line(store_ota::store_config().server_url);
+        } else if (argc >= 3 && str_eq_ci(argv[1], "install")) {
+            (void)store_ota::install_store_item(argv[2]);
+        } else if (argc >= 3 && str_eq_ci(argv[1], "remove")) {
+            out_line(store_ota::remove_store_item(argv[2]) ? "Package removed." : "Package not found.");
+        } else {
+            out_line("Usage: STORE [sync | server <url> | install <id> | remove <id>]");
+        }
+    } else if (str_eq_ci(cmd, "ota") || str_eq_ci(cmd, "update")) {
+        if (argc <= 1) {
+            try_invoke_app("otaupdate.texe", 0, nullptr);
+        } else if (str_eq_ci(argv[1], "check")) {
+            if (store_ota::check_ota_updates()) {
+                const auto& m = store_ota::ota_status();
+                out("Latest: "); out(m.version);
+                out_line(m.update_available ? " (UPDATE AVAILABLE)" : " (Up to date)");
+            } else {
+                out_line("OTA server unreachable.");
+            }
+        } else if (str_eq_ci(argv[1], "download")) {
+            (void)store_ota::download_and_stage_ota();
+        } else if (str_eq_ci(argv[1], "apply")) {
+            (void)store_ota::apply_staged_ota_and_reboot(true);
+        } else if (argc >= 3 && str_eq_ci(argv[1], "server")) {
+            store_ota::set_ota_server_url(argv[2]);
+            out("OTA server set to: "); out_line(store_ota::ota_server_url());
+        } else if (argc >= 3 && str_eq_ci(argv[1], "channel")) {
+            store_ota::set_ota_channel(argv[2]);
+            out("OTA channel set to: "); out_line(store_ota::ota_channel());
+        } else {
+            out_line("Usage: OTA [check | download | apply | server <url> | channel <name>]");
+        }
+    } else if (str_eq_ci(cmd, "notepad")) {
+        try_invoke_app("notepad.exe", 0, nullptr);
     } else if (str_eq_ci(cmd, "bootlogo")) {
         const auto& bs = bootlogo::status();
         out("Boot logo source: ");
@@ -1202,7 +1270,7 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
 }
 
 void run() {
-    out_line("TristOS [Version 4.0.0]");
+    out_line("TristOS [Version 4.1.0]");
     out_line("(C) Copyright 2026 Aaron Sumler.");
     out_line("");
 

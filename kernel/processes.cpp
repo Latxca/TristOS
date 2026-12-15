@@ -8,6 +8,7 @@
 #include "kernel.hpp"
 #include "net.hpp"
 #include "services.hpp"
+#include "store_ota.hpp"
 
 namespace trist::processes {
 namespace {
@@ -93,7 +94,7 @@ void initialize(Table* table) {
     add_svc(table, 10, "usbd.texe",         "USB host controller service",     true,  true,  0,     nullptr);
     add_svc(table, 11, "firewalld.texe",    "Network packet filter firewall",  true,  true,  0,     nullptr);
     add_svc(table, 12, "defenderd.texe",    "Real-time integrity guard",       true,  true,  10000, tick_defenderd);
-    add_svc(table, 13, "updated.texe",      "OS update verification service",  true,  true,  0,     nullptr);
+    add_svc(table, 13, "updated.texe",      "OS OTA update verification",      true,  true,  15000, store_ota::updated_service_tick);
     add_svc(table, 14, "wallpaperd.texe",   "Desktop theme & backdrop daemon", true,  false, 0,     nullptr);
     add_svc(table, 15, "languaged.texe",    "Locale & codepage 437 service",   true,  false, 0,     nullptr);
     add_svc(table, 16, "printd.texe",       "Document print spooler",          true,  false, 0,     nullptr);

@@ -6,6 +6,7 @@
 #include "devices.hpp"
 #include "kernel.hpp"
 #include "net.hpp"
+#include "store_ota.hpp"
 #include "version.hpp"
 
 namespace trist {
@@ -247,7 +248,8 @@ void settings_app() {
         console_write_line("  2 - Date & Time (RTC, sync policy)");
         console_write_line("  3 - Security & Policy (Secure Boot, firewall)");
         console_write_line("  4 - About TristOS & System Info");
-        console_write_line("  5 - Reset settings to defaults");
+        console_write_line("  5 - Trist Store & OTA Update Servers");
+        console_write_line("  6 - Reset settings to defaults");
         console_write_line("  0 - Exit Settings");
         console_write("settings> ");
 
@@ -266,6 +268,8 @@ void settings_app() {
         } else if (str_eq(line, "4")) {
             about_system_menu();
         } else if (str_eq(line, "5")) {
+            store_ota::run_ota_app();
+        } else if (str_eq(line, "6")) {
             settings_init();
             console_set_color(g_settings.vga_attr);
             console_write_line("All settings restored to defaults.");

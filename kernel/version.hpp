@@ -9,10 +9,10 @@
 namespace trist::version {
 
 inline constexpr uint16_t kMajor = 4;
-inline constexpr uint16_t kMinor = 0;
+inline constexpr uint16_t kMinor = 1;
 inline constexpr uint16_t kPatch = 0;
 
-inline constexpr const char* kVersion = "4.0 x64";
+inline constexpr const char* kVersion = "4.1 x64";
 inline constexpr const char* kProductName = "TristOS";
 inline constexpr const char* kCodename = "Main-Edition";
 inline constexpr const char* kArchitecture = "x86_64";

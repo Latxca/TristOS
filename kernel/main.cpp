@@ -4,6 +4,7 @@
 
 #include "kernel.hpp"
 #include "api.hpp"
+#include "apps41.hpp"
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "audio.hpp"
@@ -38,6 +39,7 @@
 #include "settings.hpp"
 #include "shell.hpp"
 #include "storage.hpp"
+#include "store_ota.hpp"
 #include "telephony.hpp"
 #include "texe.hpp"
 #include "uefi.hpp"
@@ -392,6 +394,16 @@ static int32_t app_taskmgr(const invoker::InvokeArgs*) { ui::run_taskmgr_ui(); r
 static int32_t app_diskmgmt(const invoker::InvokeArgs*) { ui::run_diskmgmt_ui(); return 0; }
 static int32_t app_diskpart(const invoker::InvokeArgs*) { partitions::run_diskpart_cli(); return 0; }
 static int32_t app_setup(const invoker::InvokeArgs*) { installer::run_setup_wizard(); return 0; }
+static int32_t app_paint(const invoker::InvokeArgs*) { apps41::run_paint_app(); return 0; }
+static int32_t app_devmgr(const invoker::InvokeArgs*) { apps41::run_devmgr_app(); return 0; }
+static int32_t app_music(const invoker::InvokeArgs*) { apps41::run_music_app(); return 0; }
+static int32_t app_hexedit(const invoker::InvokeArgs*) { apps41::run_hexedit_app(); return 0; }
+static int32_t app_nettools(const invoker::InvokeArgs*) { apps41::run_nettools_app(); return 0; }
+static int32_t app_hashutil(const invoker::InvokeArgs*) { apps41::run_hashutil_app(); return 0; }
+static int32_t app_clockapp(const invoker::InvokeArgs*) { apps41::run_clock_app(); return 0; }
+static int32_t app_games(const invoker::InvokeArgs*) { apps41::run_games_app(); return 0; }
+static int32_t app_store(const invoker::InvokeArgs*) { store_ota::run_store_app(); return 0; }
+static int32_t app_ota(const invoker::InvokeArgs*) { store_ota::run_ota_app(); return 0; }
 static int32_t app_defender(const invoker::InvokeArgs*) {
     services::defender_scan(&g_service_state);
     uint32_t verified = 0, failed = 0;
@@ -445,6 +457,17 @@ static void setup_application_ui() {
     invoker::register_texe("diskpart.texe", app_diskpart);
     invoker::register_texe("setup.texe", app_setup);
     invoker::register_texe("defender.texe", app_defender);
+    invoker::register_texe("paint.texe", app_paint);
+    invoker::register_texe("devmgr.texe", app_devmgr);
+    invoker::register_texe("music.texe", app_music);
+    invoker::register_texe("hexedit.texe", app_hexedit);
+    invoker::register_texe("nettools.texe", app_nettools);
+    invoker::register_texe("hashutil.texe", app_hashutil);
+    invoker::register_texe("clockapp.texe", app_clockapp);
+    invoker::register_texe("games.texe", app_games);
+    invoker::register_texe("store.texe", app_store);
+    invoker::register_texe("otaupdate.texe", app_ota);
+    invoker::register_texe("notepad.exe", app_editor);
 
     shell::CommandContext context{};
     context.volume = &g_volume;
@@ -505,6 +528,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
 
     // 3. Physical memory manager, VM, GDT/TSS, IDT/PIC/PIT, PS/2 Keyboard
     pmm::init(boot_info_ptr);
+    installer::capture_boot_images(boot_info_ptr);
     arch::x86_64::init_gdt_and_tss(0x90000);
     arch::x86_64::init_interrupts();
     drivers::keyboard().init();
@@ -524,7 +548,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     const bool nic_ok = net::probe_and_init_nic();
 
     // 6. Subsystem initialization & laptop compatibility profile
-    bootlogo::advance_spinner("Starting TristOS 4.0 services...");
+    bootlogo::advance_spinner("Starting TristOS 4.1 services...");
     hardware::detect(&g_system_info, boot_info_ptr);
     drivers::hp_stream::probe();
     drivers::power::init(boot_info_ptr);
@@ -690,6 +714,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     }
 
     setup_application_ui();
+    store_ota::init();
     services::log_event("tristexplorer", services::EventSeverity::Info, "Launching Desktop Shell & Window Manager");
     ui::run_tristexplorer_shell();
     console_write_line("Returned to tristcmd. Type DESKTOP or EXPLORER to reopen UI, or HELP for commands.");
