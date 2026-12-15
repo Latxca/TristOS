@@ -1,0 +1,63 @@
+// TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE
+// Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
+// See LICENSE in the repository root or trist::version::license_text() for full terms.
+
+#include "drivers.hpp"
+#include "drivers/ata.hpp"
+#include "drivers/e1000.hpp"
+#include "drivers/fb_console.hpp"
+#include "drivers/hda.hpp"
+#include "drivers/hp_stream.hpp"
+#include "drivers/intel_uhd.hpp"
+#include "drivers/pci.hpp"
+#include "drivers/power.hpp"
+#include "drivers/rtl8822be.hpp"
+#include "drivers/sdhci.hpp"
+#include "drivers/serial.hpp"
+#include "drivers/xhci.hpp"
+#include "kernel.hpp"
+
+namespace trist::drivers {
+
+void initialize(DriverTable* table) {
+    const bool has_usb = xhci::status().present || (pci::find_by_class(0x0C, 0x03) != nullptr);
+    const bool has_wifi = rtl8822be::is_initialized() || (pci::find_by_class(0x02, 0x80) != nullptr);
+    const bool has_bt = rtl8822be::state().bt_combo_present || (pci::find_by_class(0xE0, 0x01) != nullptr);
+    const bool has_ata = (ata::primary_disk() != nullptr);
+    const bool has_emmc = (sdhci::primary_emmc() != nullptr);
+    const bool has_sd = (sdhci::controller_count() > 0);
+    const bool has_net = e1000::is_initialized();
+    const bool has_hda = hda::status().present;
+    const bool has_uhd = intel_uhd::state().present;
+    const bool has_gop = fb_console::is_active();
+    const bool has_acpi_pwr = power::status().acpi_fadt_found || power::status().ec_present;
+    const bool is_hp14 = hp_stream::profile().is_hp_stream_14;
+
+    table->count = 15;
+    table->entries[0]  = {"uefi-gop-fb", has_gop, false};
+    table->entries[1]  = {"vga-text-80x25", true, true};
+    table->entries[2]  = {"ps2-keyboard-irq1", true, false};
+    table->entries[3]  = {"uart-com1-serial", serial::is_ready(), false};
+    table->entries[4]  = {"xhci-usb3-hc", has_usb, false};
+    table->entries[5]  = {"sdhci-emmc-32gb", has_emmc, false};
+    table->entries[6]  = {"sdhci-sd-reader", has_sd, false};
+    table->entries[7]  = {"intel-uhd-600", has_uhd, false};
+    table->entries[8]  = {"realtek-rtl8822be", has_wifi, false};
+    table->entries[9]  = {"bluetooth-4.2-combo", has_bt, false};
+    table->entries[10] = {"intel-hda-audio", has_hda, false};
+    table->entries[11] = {"acpi-power-battery", has_acpi_pwr, false};
+    table->entries[12] = {"ata-pio-disk", has_ata, false};
+    table->entries[13] = {"intel-e1000-nic", has_net, false};
+    table->entries[14] = {"hp-stream-14-profile", is_hp14, false};
+}
+
+void show(const DriverTable* table) {
+    console_write_line("Hardware driver registry:");
+    for (uint32_t i = 0; i < table->count; ++i) {
+        console_write("  ");
+        console_write(table->entries[i].name);
+        console_write_line(table->entries[i].present ? " [active]" : " [not detected]");
+    }
+}
+
+} // namespace trist::drivers
