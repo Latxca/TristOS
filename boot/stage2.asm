@@ -8,11 +8,17 @@ org 0x8000
 KERNEL_LOAD_SEGMENT_1 equ 0x1000
 KERNEL_LOAD_SEGMENT_2 equ 0x2000
 KERNEL_LOAD_SEGMENT_3 equ 0x3000
+KERNEL_LOAD_SEGMENT_4 equ 0x4000
+KERNEL_LOAD_SEGMENT_5 equ 0x5000
+KERNEL_LOAD_SEGMENT_6 equ 0x6000
 KERNEL_CHUNK_SECTORS  equ 128
-KERNEL_TOTAL_SECTORS  equ 384
+KERNEL_TOTAL_SECTORS  equ 768
 KERNEL_START_SECTOR_1 equ 17
 KERNEL_START_SECTOR_2 equ (KERNEL_START_SECTOR_1 + KERNEL_CHUNK_SECTORS)
 KERNEL_START_SECTOR_3 equ (KERNEL_START_SECTOR_2 + KERNEL_CHUNK_SECTORS)
+KERNEL_START_SECTOR_4 equ (KERNEL_START_SECTOR_3 + KERNEL_CHUNK_SECTORS)
+KERNEL_START_SECTOR_5 equ (KERNEL_START_SECTOR_4 + KERNEL_CHUNK_SECTORS)
+KERNEL_START_SECTOR_6 equ (KERNEL_START_SECTOR_5 + KERNEL_CHUNK_SECTORS)
 
 start:
     cli
@@ -23,6 +29,8 @@ start:
     mov sp, 0x7000
     sti
     mov [boot_drive], dl
+    mov [0x7bfe], dl
+    mov byte [0x7bfd], 0
     cmp byte [0x7bff], 1
     jne boot_kernel
 
@@ -41,7 +49,13 @@ start:
     je diagnostics
     cmp al, '3'
     je halt_system
+    cmp al, '4'
+    je boot_lite_installer
     jmp .wait_key
+
+boot_lite_installer:
+    mov byte [0x7bfd], 1
+    jmp boot_kernel
 
 diagnostics:
     mov si, diagnostics_message
@@ -76,6 +90,24 @@ boot_kernel:
     jc disk_error
 
     mov si, kernel_packet_3
+    mov dl, [boot_drive]
+    mov ah, 0x42
+    int 0x13
+    jc disk_error
+
+    mov si, kernel_packet_4
+    mov dl, [boot_drive]
+    mov ah, 0x42
+    int 0x13
+    jc disk_error
+
+    mov si, kernel_packet_5
+    mov dl, [boot_drive]
+    mov ah, 0x42
+    int 0x13
+    jc disk_error
+
+    mov si, kernel_packet_6
     mov dl, [boot_drive]
     mov ah, 0x42
     int 0x13
@@ -226,7 +258,7 @@ bits 16
 boot_drive db 0
 
 title db 13, 10, 'TristOS x64 Recovery Manager', 13, 10, 0
-menu db 13, 10, '[1] Start TristOS', 13, 10, '[2] Run diagnostics', 13, 10, '[3] Halt system', 13, 10, '> ', 0
+menu db 13, 10, '[1] Start TristOS', 13, 10, '[2] Run diagnostics', 13, 10, '[3] Halt system', 13, 10, '[4] Boot Installer (Lite Mode)', 13, 10, '> ', 0
 diagnostics_message db 13, 10, 'Running memory and disk diagnostics...', 13, 10, 0
 diagnostics_ok db 'Diagnostics complete: boot media is readable.', 13, 10, 0
 press_key db 'Press any key to return to the menu.', 13, 10, 0
@@ -257,6 +289,30 @@ kernel_packet_3:
     dw 0x0000
     dw KERNEL_LOAD_SEGMENT_3
     dq KERNEL_START_SECTOR_3
+
+align 8
+kernel_packet_4:
+    db 0x10, 0
+    dw KERNEL_CHUNK_SECTORS
+    dw 0x0000
+    dw KERNEL_LOAD_SEGMENT_4
+    dq KERNEL_START_SECTOR_4
+
+align 8
+kernel_packet_5:
+    db 0x10, 0
+    dw KERNEL_CHUNK_SECTORS
+    dw 0x0000
+    dw KERNEL_LOAD_SEGMENT_5
+    dq KERNEL_START_SECTOR_5
+
+align 8
+kernel_packet_6:
+    db 0x10, 0
+    dw KERNEL_CHUNK_SECTORS
+    dw 0x0000
+    dw KERNEL_LOAD_SEGMENT_6
+    dq KERNEL_START_SECTOR_6
 
 gdt_start:
     dq 0

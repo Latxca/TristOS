@@ -68,5 +68,7 @@ stage2_packet:
     dw STAGE2_SEGMENT
     dq 1
 
-times 510-($-$$) db 0
+times 446-($-$$) db 0
+mbr_partition_table:
+    times 64 db 0
 dw 0xaa55

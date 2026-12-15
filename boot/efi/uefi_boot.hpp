@@ -35,7 +35,10 @@ struct BootInfo {
     SecureBootStatus secure_boot{};
     MemoryMapInfo memory_map{};
     FramebufferInfo framebuffer{};
+    uint64_t acpi_rsdp_addr = 0;
+    uint64_t smbios_addr = 0;
     uint64_t kernel_entry_addr = 0x100000ULL;
+    uint64_t kernel_size = 0;
 };
 
 } // namespace trist::uefi

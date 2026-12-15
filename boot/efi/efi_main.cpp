@@ -10,11 +10,36 @@ namespace {
 
 constexpr uint64_t kEfiBufferTooSmall = 0x8000000000000005ULL;
 constexpr uintptr_t kKernelEntryAddr = 0x100000ULL;
+constexpr size_t kMaxKernelLoadBytes = 393216;
+constexpr uint64_t kEfiFileModeRead = 0x0000000000000001ULL;
 
 // EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID: {9042A9DE-23DC-4A38-96FB-7ADED080516A}
 constexpr trist::uefi::Guid kEfiGopGuid{
     0x9042a9deu, 0x23dcu, 0x4a38u,
     {0x96u, 0xfbu, 0x7au, 0xdeu, 0xd0u, 0x80u, 0x51u, 0x6au}
+};
+
+// EFI_LOADED_IMAGE_PROTOCOL_GUID: {5B1B31A1-9562-11D2-8E3F-00A0C969723B}
+constexpr trist::uefi::Guid kEfiLoadedImageGuid{
+    0x5b1b31a1u, 0x9562u, 0x11d2u,
+    {0x8eu, 0x3fu, 0x00u, 0xa0u, 0xc9u, 0x69u, 0x72u, 0x3bu}
+};
+
+// EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: {964E5B22-6459-11D2-8E39-00A0C969723B}
+constexpr trist::uefi::Guid kEfiSimpleFsGuid{
+    0x964e5b22u, 0x6459u, 0x11d2u,
+    {0x8eu, 0x39u, 0x00u, 0xa0u, 0xc9u, 0x69u, 0x72u, 0x3bu}
+};
+
+// SMBIOS3_TABLE_GUID / SMBIOS_TABLE_GUID
+constexpr trist::uefi::Guid kSmbios3TableGuid{
+    0xf2fd1544u, 0x9794u, 0x4a2cu,
+    {0x99u, 0x2eu, 0xe5u, 0xbbu, 0xcfu, 0x20u, 0xe3u, 0x94u}
+};
+
+constexpr trist::uefi::Guid kSmbiosTableGuid{
+    0xeb9d2d31u, 0x2d88u, 0x11d3u,
+    {0x9au, 0x16u, 0x00u, 0x90u, 0x27u, 0x3fu, 0xc1u, 0x4du}
 };
 
 using EfiTextOutFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
@@ -35,6 +60,54 @@ using EfiLocateProtocolFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
     void* registration,
     void** interface
 );
+
+using EfiHandleProtocolFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
+    trist::uefi::EfiHandle handle,
+    const trist::uefi::Guid* protocol,
+    void** interface
+);
+
+struct FileProtocol;
+using EfiOpenVolumeFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
+    void* this_ptr,
+    FileProtocol** root
+);
+
+using EfiFileOpenFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
+    FileProtocol* this_ptr,
+    FileProtocol** new_handle,
+    const char16_t* file_name,
+    uint64_t open_mode,
+    uint64_t attributes
+);
+
+using EfiFileCloseFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(FileProtocol* this_ptr);
+
+using EfiFileReadFn = trist::uefi::EfiStatus(__attribute__((ms_abi)) *)(
+    FileProtocol* this_ptr,
+    size_t* buffer_size,
+    void* buffer
+);
+
+struct FileProtocol {
+    uint64_t revision;
+    EfiFileOpenFn open;
+    EfiFileCloseFn close;
+    void* del;
+    EfiFileReadFn read;
+};
+
+struct SimpleFileSystemProtocol {
+    uint64_t revision;
+    EfiOpenVolumeFn open_volume;
+};
+
+struct LoadedImageProtocol {
+    uint32_t revision;
+    trist::uefi::EfiHandle parent_handle;
+    void* system_table;
+    trist::uefi::EfiHandle device_handle;
+};
 
 struct SimpleTextOutputProtocol {
     void* reset;
@@ -84,7 +157,7 @@ struct BootServices {
     void* install_protocol_interface;
     void* reinstall_protocol_interface;
     void* uninstall_protocol_interface;
-    void* handle_protocol;
+    EfiHandleProtocolFn handle_protocol;
     void* reserved;
     void* register_protocol_notify;
     void* locate_handle;
@@ -109,6 +182,11 @@ struct BootServices {
     EfiLocateProtocolFn locate_protocol;
 };
 
+struct ConfigurationTableEntry {
+    trist::uefi::Guid vendor_guid;
+    void* vendor_table;
+};
+
 struct ExtendedSystemTable {
     trist::uefi::TableHeader hdr;
     const char16_t* firmware_vendor;
@@ -121,10 +199,103 @@ struct ExtendedSystemTable {
     void* std_err;
     trist::uefi::RuntimeServices* runtime_services;
     BootServices* boot_services;
+    size_t number_of_table_entries;
+    ConfigurationTableEntry* configuration_table;
 };
 
-static uint8_t g_mem_map_buf[8192] __attribute__((aligned(16)));
+constexpr trist::uefi::Guid kAcpi20TableGuid{
+    0x8868e871u, 0xe4f1u, 0x11d3u,
+    {0xbcu, 0x22u, 0x00u, 0x80u, 0xc7u, 0x3cu, 0x88u, 0x81u}
+};
+
+constexpr trist::uefi::Guid kAcpi10TableGuid{
+    0xeb9d2d30u, 0x2d88u, 0x11d3u,
+    {0x9au, 0x16u, 0x00u, 0x90u, 0x27u, 0x3fu, 0xc1u, 0x4du}
+};
+
+bool guid_eq(const trist::uefi::Guid& a, const trist::uefi::Guid& b) {
+    if (a.data1 != b.data1 || a.data2 != b.data2 || a.data3 != b.data3) return false;
+    for (int i = 0; i < 8; ++i) if (a.data4[i] != b.data4[i]) return false;
+    return true;
+}
+
+uint64_t probe_acpi_rsdp(ExtendedSystemTable* st) {
+    if (!st || !st->configuration_table) return 0;
+    uint64_t acpi1 = 0;
+    for (size_t i = 0; i < st->number_of_table_entries; ++i) {
+        const auto& e = st->configuration_table[i];
+        if (guid_eq(e.vendor_guid, kAcpi20TableGuid)) {
+            return reinterpret_cast<uint64_t>(e.vendor_table);
+        }
+        if (guid_eq(e.vendor_guid, kAcpi10TableGuid)) {
+            acpi1 = reinterpret_cast<uint64_t>(e.vendor_table);
+        }
+    }
+    return acpi1;
+}
+
+uint64_t probe_smbios_table(ExtendedSystemTable* st) {
+    if (!st || !st->configuration_table) return 0;
+    uint64_t smbios1 = 0;
+    for (size_t i = 0; i < st->number_of_table_entries; ++i) {
+        const auto& e = st->configuration_table[i];
+        if (guid_eq(e.vendor_guid, kSmbios3TableGuid)) {
+            return reinterpret_cast<uint64_t>(e.vendor_table);
+        }
+        if (guid_eq(e.vendor_guid, kSmbiosTableGuid)) {
+            smbios1 = reinterpret_cast<uint64_t>(e.vendor_table);
+        }
+    }
+    return smbios1;
+}
+
+static uint8_t g_mem_map_buf[32768] __attribute__((aligned(16)));
 static trist::uefi::BootInfo g_boot_info{};
+
+size_t try_load_kernel_from_esp(trist::uefi::EfiHandle image_handle, BootServices* bs, SimpleTextOutputProtocol* con_out) {
+    if (!bs || !bs->handle_protocol) return 0;
+
+    void* loaded_raw = nullptr;
+    if (bs->handle_protocol(image_handle, &kEfiLoadedImageGuid, &loaded_raw) != trist::uefi::kEfiSuccess || !loaded_raw) {
+        return 0;
+    }
+    auto* loaded = static_cast<LoadedImageProtocol*>(loaded_raw);
+    if (!loaded->device_handle) return 0;
+
+    void* fs_raw = nullptr;
+    if (bs->handle_protocol(loaded->device_handle, &kEfiSimpleFsGuid, &fs_raw) != trist::uefi::kEfiSuccess || !fs_raw) {
+        return 0;
+    }
+    auto* sfs = static_cast<SimpleFileSystemProtocol*>(fs_raw);
+    FileProtocol* root = nullptr;
+    if (!sfs->open_volume || sfs->open_volume(sfs, &root) != trist::uefi::kEfiSuccess || !root || !root->open) {
+        return 0;
+    }
+
+    static constexpr const char16_t* kKernelPaths[] = {
+        u"\\EFI\\TRISTOS\\KERNEL.BIN",
+        u"\\EFI\\BOOT\\KERNEL.BIN",
+        u"\\KERNEL.BIN"
+    };
+
+    for (const char16_t* path : kKernelPaths) {
+        FileProtocol* file = nullptr;
+        if (root->open(root, &file, path, kEfiFileModeRead, 0) == trist::uefi::kEfiSuccess && file) {
+            size_t read_size = kMaxKernelLoadBytes;
+            const auto st = file->read(file, &read_size, reinterpret_cast<void*>(kKernelEntryAddr));
+            if (file->close) file->close(file);
+            if (root->close) root->close(root);
+            if (st == trist::uefi::kEfiSuccess && read_size > 0) {
+                efi_print(con_out, u"Loaded TristOS kernel image from ESP.\r\n");
+                return read_size;
+            }
+            return 0;
+        }
+    }
+
+    if (root->close) root->close(root);
+    return 0;
+}
 
 void efi_print(SimpleTextOutputProtocol* con_out, const char16_t* msg) {
     if (con_out && con_out->output_string && msg) {
@@ -217,6 +388,7 @@ extern "C" trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
         efi_print(con_out, u"Secure Boot: UNKNOWN\r\n");
     }
 
+    const size_t loaded_kernel_bytes = try_load_kernel_from_esp(image_handle, bs, con_out);
     const auto* kernel_ptr = reinterpret_cast<const uint8_t*>(kKernelEntryAddr);
     constexpr size_t kProbeBytes = 4096;
     if (!trist::uefi::enforce_image_policy(
@@ -235,6 +407,9 @@ extern "C" trist::uefi::EfiStatus __attribute__((ms_abi)) efi_main(
     g_boot_info.version = trist::uefi::kBootInfoVersion;
     g_boot_info.secure_boot = sb;
     g_boot_info.kernel_entry_addr = kKernelEntryAddr;
+    g_boot_info.kernel_size = loaded_kernel_bytes;
+    g_boot_info.acpi_rsdp_addr = probe_acpi_rsdp(system_table);
+    g_boot_info.smbios_addr = probe_smbios_table(system_table);
     probe_gop(bs, &g_boot_info.framebuffer);
 
     if (!fetch_memory_map(bs, &g_boot_info.memory_map)) {
