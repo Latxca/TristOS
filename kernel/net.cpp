@@ -6,6 +6,7 @@
 #include "arch/x86_64/idt.hpp"
 #include "drivers/e1000.hpp"
 #include "drivers/pci.hpp"
+#include "drivers/rtl8822be.hpp"
 #include "kernel.hpp"
 #include "services.hpp"
 
@@ -202,8 +203,9 @@ void trip_network_safety(ThreatKind reason, Ipv4Address suspect) {
     g_safety.status.tripped_at_ms = trist::arch::x86_64::uptime_ms_from_pit();
     ++g_safety.status.total_incidents;
 
-    // Immediately sever hardware NIC link & mask RX/TX
+    // Immediately sever hardware NIC link & mask RX/TX (Ethernet + Wi-Fi 5)
     drivers::e1000::disconnect_hardware();
+    drivers::rtl8822be::disconnect_link();
     g_config.link_up = false;
 
     auto* sec = trist::security_state();
@@ -700,6 +702,43 @@ bool probe_and_init_e1000() {
     return true;
 }
 
+namespace {
+
+bool rtl_tx_thunk(void*, const uint8_t* frame, size_t len) {
+    return drivers::rtl8822be::transmit(frame, len);
+}
+
+size_t rtl_rx_thunk(void*, uint8_t* out_frame, size_t max_len) {
+    return drivers::rtl8822be::poll_receive(out_frame, max_len);
+}
+
+} // namespace
+
+bool probe_and_init_rtl8822be() {
+    if (!drivers::rtl8822be::probe_and_init()) return false;
+
+    NetConfig cfg{};
+    drivers::rtl8822be::get_mac(cfg.mac.bytes);
+    cfg.ip = {{192, 168, 1, 140}};
+    cfg.netmask = {{255, 255, 255, 0}};
+    cfg.gateway = {{192, 168, 1, 1}};
+    cfg.dns_server = {{1, 1, 1, 1}};
+    cfg.link_up = drivers::rtl8822be::state().link_up;
+
+    DriverOps ops{};
+    ops.ctx = nullptr;
+    ops.transmit = rtl_tx_thunk;
+    ops.poll_receive = rtl_rx_thunk;
+    if (init(cfg, ops) != Status::Ok) return false;
+    (void)dhcp_discover(800);
+    return true;
+}
+
+bool probe_and_init_nic() {
+    if (probe_and_init_e1000()) return true;
+    return probe_and_init_rtl8822be();
+}
+
 bool is_initialized() { return g_initialized; }
 void set_link_up(bool up) { g_config.link_up = up; }
 void set_ip_config(Ipv4Address ip, Ipv4Address netmask, Ipv4Address gateway, Ipv4Address dns) {
@@ -1187,8 +1226,13 @@ bool reconnect_after_safety() {
     g_safety.probed_count = 0;
     g_safety.window_start_ms = trist::arch::x86_64::uptime_ms_from_pit();
     drivers::e1000::reconnect_hardware();
+    if (drivers::rtl8822be::is_initialized()) {
+        drivers::rtl8822be::set_rf_enabled(true);
+    }
     if (g_initialized) {
-        g_config.link_up = drivers::e1000::is_initialized() ? drivers::e1000::link_up() : true;
+        if (drivers::e1000::is_initialized()) g_config.link_up = drivers::e1000::link_up();
+        else if (drivers::rtl8822be::is_initialized()) g_config.link_up = drivers::rtl8822be::state().link_up;
+        else g_config.link_up = true;
     }
     services::log_event("net_safety", services::EventSeverity::Info, "NIC reconnected after safety lockout");
     return g_config.link_up;

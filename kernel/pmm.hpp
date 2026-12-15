@@ -13,7 +13,7 @@ inline constexpr uint64_t kPageSize = 4096ULL;
 // Manage up to 256 MiB of physical RAM (65536 frames -> 8 KiB bitmap)
 inline constexpr size_t kMaxFrames = 65536;
 
-void init();
+void init(uint64_t boot_info_ptr = 0);
 uint64_t total_memory_bytes();
 uint64_t free_frame_count();
 uint64_t used_frame_count();

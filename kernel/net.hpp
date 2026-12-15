@@ -96,6 +96,8 @@ using UdpRecvCallback = void (*)(void* user_ctx,
 // Initialization, link state, and configuration
 Status init(const NetConfig& config, const DriverOps& ops);
 bool probe_and_init_e1000();
+bool probe_and_init_rtl8822be();
+bool probe_and_init_nic();
 bool is_initialized();
 void set_link_up(bool up);
 void set_ip_config(Ipv4Address ip, Ipv4Address netmask, Ipv4Address gateway, Ipv4Address dns);

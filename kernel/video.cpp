@@ -4,6 +4,8 @@
 
 #include "video.hpp"
 #include "codecs.hpp"
+#include "drivers/fb_console.hpp"
+#include "drivers/intel_uhd.hpp"
 #include "kernel.hpp"
 
 namespace trist::video {
@@ -13,27 +15,35 @@ static volatile uint16_t* const text_buffer = reinterpret_cast<volatile uint16_t
 
 void initialize(GpuState* state) {
     active_state = state;
-    state->vendor = GpuVendor::Generic;
-    state->integrated = false;
-    state->hardware_accelerated = false;
+    const bool uhd_ok = drivers::intel_uhd::probe_and_init();
+    const auto& uhd = drivers::intel_uhd::state();
+
+    state->vendor = uhd_ok && uhd.vendor_id == 0x8086u ? GpuVendor::Intel : GpuVendor::Generic;
+    state->integrated = uhd_ok;
+    state->hardware_accelerated = uhd_ok;
     state->framebuffer_available = true;
-    state->width = 80;
-    state->height = 25;
-    uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
-    asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0));
-    char vendor[13];
-    *reinterpret_cast<uint32_t*>(vendor + 0) = ebx;
-    *reinterpret_cast<uint32_t*>(vendor + 4) = edx;
-    *reinterpret_cast<uint32_t*>(vendor + 8) = ecx;
-    vendor[12] = 0;
-    if (vendor[0] == 'G' && vendor[1] == 'e' && vendor[2] == 'n') state->vendor = GpuVendor::Intel;
-    else if (vendor[0] == 'A' && vendor[1] == 'u' && vendor[2] == 't') state->vendor = GpuVendor::AMD;
+    state->width = uhd_ok ? uhd.panel_width : (drivers::fb_console::is_active() ? drivers::fb_console::width_px() : 80u);
+    state->height = uhd_ok ? uhd.panel_height : (drivers::fb_console::is_active() ? drivers::fb_console::height_px() : 25u);
+    if (!uhd_ok) {
+        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+        asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0));
+        char vendor[13];
+        *reinterpret_cast<uint32_t*>(vendor + 0) = ebx;
+        *reinterpret_cast<uint32_t*>(vendor + 4) = edx;
+        *reinterpret_cast<uint32_t*>(vendor + 8) = ecx;
+        vendor[12] = 0;
+        if (vendor[0] == 'G' && vendor[1] == 'e' && vendor[2] == 'n') state->vendor = GpuVendor::Intel;
+        else if (vendor[0] == 'A' && vendor[1] == 'u' && vendor[2] == 't') state->vendor = GpuVendor::AMD;
+    }
 }
 
 void show_status(const GpuState* state) {
-    console_write("Graphics: ");
-    console_write_line(state->framebuffer_available ? "VGA 80x25 console framebuffer active" : "no framebuffer");
-    console_write_line(state->integrated ? "GPU: integrated adapter" : "GPU: generic framebuffer backend");
+    drivers::intel_uhd::show_status();
+    console_write("Framebuffer: ");
+    console_write_dec(state->width);
+    console_write("x");
+    console_write_dec(state->height);
+    console_write_line(drivers::fb_console::is_active() ? " (UEFI GOP Linear FB)" : " (VGA 80x25 Text)");
     console_write_line("Codecs (cros-codecs ABI): H.264 H.265 VP8 VP9 AV1 + I420->BGRA");
 }
 

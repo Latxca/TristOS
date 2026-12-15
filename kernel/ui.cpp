@@ -8,6 +8,7 @@
 #include "certs.hpp"
 #include "clock.hpp"
 #include "devices.hpp"
+#include "drivers/fb_console.hpp"
 #include "drivers/keyboard.hpp"
 #include "drivers/serial.hpp"
 #include "fs.hpp"
@@ -17,6 +18,7 @@
 #include "kernel.hpp"
 #include "media.hpp"
 #include "net.hpp"
+#include "ntfs.hpp"
 #include "partitions.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
@@ -92,6 +94,9 @@ bool cstr_eq(const char* a, const char* b) {
 void put_cell(int x, int y, char ch, uint8_t attr) {
     if (x < 0 || x >= kScreenW || y < 0 || y >= kScreenH) return;
     g_vga[y * kScreenW + x] = static_cast<uint16_t>((static_cast<uint16_t>(attr) << 8) | static_cast<uint8_t>(ch));
+    if (drivers::fb_console::is_active()) {
+        drivers::fb_console::put_cell(static_cast<uint32_t>(x), static_cast<uint32_t>(y), ch, attr);
+    }
 }
 
 void draw_text(int x, int y, const char* s, uint8_t attr, int max_w = 80) {
@@ -605,8 +610,11 @@ void render_diskmgmt_window(Window& win, uint8_t body_attr) {
             if (e.type == partitions::kTypeEmpty && e.sector_count == 0) {
                 draw_text(cx + 4, cy + 3 + s * 2, "<Free / Unallocated Slot>", attr);
             } else {
+                ntfs::VolumeInfo ninfo{};
+                const bool is_ntfs = (e.type == partitions::kTypeNtfsTristFs) &&
+                                     ntfs::probe(dev, static_cast<uint64_t>(e.start_lba) * 512ULL, &ninfo);
                 draw_text(cx + 4, cy + 3 + s * 2, (e.boot_indicator == 0x80) ? "[ACT]" : "[   ]", attr);
-                draw_text(cx + 10, cy + 3 + s * 2, partitions::type_name(e.type), attr, 14);
+                draw_text(cx + 10, cy + 3 + s * 2, is_ntfs ? "NTFS (Win)" : partitions::type_name(e.type), attr, 14);
                 draw_text(cx + 25, cy + 3 + s * 2, "LBA:", attr);
                 draw_u64(cx + 29, cy + 3 + s * 2, e.start_lba, attr);
                 draw_u64(cx + 40, cy + 3 + s * 2, (static_cast<uint64_t>(e.sector_count) * 512ULL) / (1024 * 1024), attr);

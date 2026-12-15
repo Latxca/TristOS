@@ -4,6 +4,10 @@
 
 #include "devices.hpp"
 #include "audio.hpp"
+#include "drivers/hda.hpp"
+#include "drivers/hp_stream.hpp"
+#include "drivers/rtl8822be.hpp"
+#include "drivers/xhci.hpp"
 #include "kernel.hpp"
 
 namespace trist::devices {
@@ -12,13 +16,19 @@ static DeviceState* active_state;
 
 void initialize(DeviceState* state) {
     active_state = state;
-    state->usb = false;
-    state->wifi = false;
-    state->bluetooth = false;
+    const auto& xhci_st = drivers::xhci::status();
+    const auto& wifi_st = drivers::rtl8822be::state();
+    const auto& hda_st = drivers::hda::status();
+    const auto& hp_st = drivers::hp_stream::profile();
+
+    state->usb = xhci_st.present;
+    state->wifi = wifi_st.initialized && wifi_st.rf_enabled;
+    state->bluetooth = wifi_st.bt_combo_present;
     state->video = true;
     state->photo = true;
-    state->camera = false;
-    state->microphone = false;
+    // HP Stream 14 includes integrated HP Webcam on xHCI USB hub & digital mic on Intel HDA
+    state->camera = xhci_st.present && (hp_st.is_hp_stream_14 || xhci_st.connected_ports > 0);
+    state->microphone = hda_st.present;
     state->camera_cutoff = true;
     state->microphone_cutoff = true;
 }

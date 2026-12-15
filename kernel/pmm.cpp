@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "pmm.hpp"
+#include "uefi_boot.hpp"
 #include "vm.hpp"
 
 extern "C" {
@@ -19,6 +20,15 @@ struct E820Entry {
     uint32_t type;
     uint32_t attributes;
 } __attribute__((packed));
+
+struct EfiMemDescriptorHeader {
+    uint32_t type;
+    uint32_t pad;
+    uint64_t physical_start;
+    uint64_t virtual_start;
+    uint64_t number_of_pages;
+    uint64_t attribute;
+};
 
 // 1 bit per 4 KiB frame: 1 = used/reserved, 0 = free
 uint64_t g_bitmap[kMaxFrames / 64]{};
@@ -95,7 +105,7 @@ void vm_free_cb(void*, uint64_t phys) {
 
 } // namespace
 
-void init() {
+void init(uint64_t boot_info_ptr) {
     for (size_t i = 0; i < kMaxFrames / 64; ++i) {
         g_bitmap[i] = ~0ULL; // Default all frames reserved
     }
@@ -103,20 +113,45 @@ void init() {
     g_total_usable_frames = 0;
     g_total_bytes = 0;
 
-    const uint16_t count = *reinterpret_cast<volatile uint16_t*>(0x7000);
-    const auto* entries = reinterpret_cast<const E820Entry*>(0x7002);
-
-    if (count > 0 && count <= 64) {
-        for (uint16_t i = 0; i < count; ++i) {
-            if (entries[i].type == 1 && entries[i].length > 0) {
-                g_total_bytes += entries[i].length;
-                mark_range_free(entries[i].base, entries[i].length);
+    bool parsed_uefi = false;
+    if (boot_info_ptr != 0) {
+        const auto* bi = reinterpret_cast<const trist::uefi::BootInfo*>(boot_info_ptr);
+        if (bi->magic == trist::uefi::kBootInfoMagic &&
+            bi->memory_map.descriptors != nullptr &&
+            bi->memory_map.descriptor_size >= sizeof(EfiMemDescriptorHeader) &&
+            bi->memory_map.map_size >= bi->memory_map.descriptor_size) {
+            const auto* base = static_cast<const uint8_t*>(bi->memory_map.descriptors);
+            for (size_t off = 0; off + bi->memory_map.descriptor_size <= bi->memory_map.map_size;
+                 off += bi->memory_map.descriptor_size) {
+                const auto* desc = reinterpret_cast<const EfiMemDescriptorHeader*>(base + off);
+                const uint64_t len = desc->number_of_pages * kPageSize;
+                // Reclaimable / usable RAM types (LoaderCode=1, LoaderData=2, BSCode=3, BSData=4, Conventional=7)
+                if (desc->type == 1 || desc->type == 2 || desc->type == 3 || desc->type == 4 || desc->type == 7) {
+                    g_total_bytes += len;
+                    if (desc->type == 7 && desc->physical_start >= 0x00100000ULL) {
+                        mark_range_free(desc->physical_start, len);
+                    }
+                }
             }
+            parsed_uefi = (g_total_bytes > 0);
         }
-    } else {
-        // Fallback when booted via UEFI or environment without E820 at 0x7000
-        g_total_bytes = 64ULL * 1024 * 1024;
-        mark_range_free(0x01000000ULL, 48ULL * 1024 * 1024);
+    }
+
+    if (!parsed_uefi) {
+        const uint16_t count = *reinterpret_cast<volatile uint16_t*>(0x7000);
+        const auto* entries = reinterpret_cast<const E820Entry*>(0x7002);
+
+        if (count > 0 && count <= 64) {
+            for (uint16_t i = 0; i < count; ++i) {
+                if (entries[i].type == 1 && entries[i].length > 0) {
+                    g_total_bytes += entries[i].length;
+                    mark_range_free(entries[i].base, entries[i].length);
+                }
+            }
+        } else {
+            g_total_bytes = 64ULL * 1024 * 1024;
+            mark_range_free(0x01000000ULL, 48ULL * 1024 * 1024);
+        }
     }
 
     // Reserve low memory (0..1 MiB: IVT, BDA, BIOS, stage2, page tables, VGA)

@@ -4,7 +4,9 @@
 
 #include "installer.hpp"
 #include "clock.hpp"
+#include "drivers/power.hpp"
 #include "kernel.hpp"
+#include "ntfs.hpp"
 #include "partitions.hpp"
 #include "services.hpp"
 #include "texe.hpp"
@@ -18,7 +20,7 @@ inline constexpr uint64_t kBootBinAddr    = 0x7C00ULL;
 inline constexpr uint64_t kStage2BinAddr  = 0x8000ULL;
 inline constexpr size_t   kStage2BinBytes = 8192;
 inline constexpr uint64_t kKernelBinAddr  = 0x10000ULL;
-inline constexpr size_t   kKernelBinBytes = 196608; // 384 sectors (matches stage2.asm)
+inline constexpr size_t   kKernelBinBytes = 393216; // 768 sectors (matches stage2.asm)
 
 bool g_lite_mode_active = false;
 
@@ -47,9 +49,7 @@ bool begins_with(const char* s, const char* pfx) {
 
 void reboot_pc() {
     console_write_line("Rebooting system...");
-    // 8042 keyboard controller reset pulse + triple fault fallback
-    asm volatile("outb %0, %1" : : "a"(static_cast<uint8_t>(0xFE)), "Nd"(static_cast<uint16_t>(0x64)));
-    for (;;) asm volatile("cli; hlt");
+    drivers::power::reboot();
 }
 
 bool read_install_cfg(fs::Volume* vol, char* out_ver, size_t ver_cap, bool* out_installed) {
@@ -255,7 +255,7 @@ void create_user_profile_dirs(fs::Volume* vol, const char* username) {
 
 void print_drive_table(const DriveProbe probes[kMaxInstallTargets], size_t count) {
     if (count == 0) {
-        console_write_line("  No internal Hard Drives or SSDs detected (ATA PIO).");
+        console_write_line("  No internal Hard Drives, SSDs, or eMMC detected.");
         return;
     }
     for (size_t i = 0; i < count; ++i) {
@@ -269,6 +269,10 @@ void print_drive_table(const DriveProbe probes[kMaxInstallTargets], size_t count
             console_write("[Installed: TristOS ");
             console_write(p.detected_version);
             console_write(p.legacy_offset_zero ? " @LBA0]" : " @LBA512]");
+        } else if (p.has_ntfs) {
+            console_write("[Windows NTFS: ");
+            console_write(p.ntfs_label[0] ? p.ntfs_label : "NTFS");
+            console_write("]");
         } else {
             console_write("[Unformatted / No TristOS]");
         }
@@ -278,7 +282,7 @@ void print_drive_table(const DriveProbe probes[kMaxInstallTargets], size_t count
 
 void do_fresh_install(const DriveProbe probes[kMaxInstallTargets], size_t count) {
     if (count == 0) {
-        console_write_line("No internal HDD/SSD detected. Attach an ATA drive and try again.");
+        console_write_line("No internal HDD/SSD/eMMC detected. Attach a target drive and try again.");
         return;
     }
     console_write_line("");
@@ -499,7 +503,8 @@ size_t scan_internal_drives(DriveProbe out[kMaxInstallTargets]) {
         storage::BlockDevice* dev = storage::get_device_by_index(i);
         if (!dev) continue;
         if (dev->info().kind == storage::DeviceKind::RamDisk ||
-            dev->info().kind == storage::DeviceKind::InitrdImage) {
+            dev->info().kind == storage::DeviceKind::InitrdImage ||
+            storage::has_flag(dev->info().flags, storage::DeviceFlags::Removable)) {
             continue;
         }
         DriveProbe& dp = out[found++];
@@ -517,6 +522,16 @@ size_t scan_internal_drives(DriveProbe out[kMaxInstallTargets]) {
                 cstr_copy(dp.detected_version, sizeof(dp.detected_version), "3.x (Legacy)");
             }
             (void)fs::unmount(&probe_vol);
+        }
+
+        ntfs::PartitionProbe ntfs_list[ntfs::kMaxProbeTargets]{};
+        const size_t n_ntfs = ntfs::scan_partitions(ntfs_list);
+        for (size_t k = 0; k < n_ntfs; ++k) {
+            if (ntfs_list[k].device == dev) {
+                dp.has_ntfs = true;
+                cstr_copy(dp.ntfs_label, sizeof(dp.ntfs_label), ntfs_list[k].info.label);
+                break;
+            }
         }
     }
     return found;

@@ -4,6 +4,7 @@
 
 #include "audio.hpp"
 #include "arch/x86_64/idt.hpp"
+#include "drivers/hda.hpp"
 #include "drivers/pci.hpp"
 #include "kernel.hpp"
 
@@ -23,10 +24,11 @@ static inline void outb(uint16_t port, uint8_t v) {
 
 void initialize(State* state) {
     active_state = state;
+    const bool hda_ok = drivers::hda::probe_and_init();
     const auto* pci_audio = drivers::pci::find_by_class(0x04, 0x01); // AC97
     if (!pci_audio) pci_audio = drivers::pci::find_by_class(0x04, 0x03); // HDA
-    state->input_detected = (pci_audio != nullptr);
-    state->output_detected = true; // PC speaker PIT channel 2 is always available on x86
+    state->input_detected = hda_ok || (pci_audio != nullptr);
+    state->output_detected = true; // Intel HDA / PC speaker PIT channel 2
     state->input_enabled = false;
     state->output_enabled = true;
     state->input_sample_rate = 48000;
@@ -34,16 +36,19 @@ void initialize(State* state) {
 }
 
 void show_status(const State* state) {
-    console_write_line(state->input_detected ? (state->input_enabled ? "Audio input: active" : "Audio input: muted (privacy cutoff)") : "Audio input: no capture codec detected");
-    console_write_line(state->output_detected ? (state->output_enabled ? "Audio output: PC speaker / audio active" : "Audio output: muted") : "Audio output: unavailable");
+    drivers::hda::show_status();
+    console_write_line(state->input_detected ? (state->input_enabled ? "Audio input: active (digital mic)" : "Audio input: muted (privacy cutoff)") : "Audio input: no capture codec detected");
+    console_write_line(state->output_detected ? (state->output_enabled ? "Audio output: active (speakers / 3.5mm / PC speaker)" : "Audio output: muted") : "Audio output: unavailable");
 }
 
 void set_input_enabled(bool enabled) {
     if (active_state != nullptr) active_state->input_enabled = enabled && active_state->input_detected;
+    drivers::hda::set_mic_muted(!(enabled && active_state != nullptr && active_state->input_detected));
 }
 
 void set_output_enabled(bool enabled) {
     if (active_state != nullptr) active_state->output_enabled = enabled && active_state->output_detected;
+    drivers::hda::set_speaker_muted(!enabled);
 }
 
 bool play_tone(uint16_t frequency, uint16_t milliseconds) {

@@ -33,6 +33,9 @@ enum class DeviceKind : uint8_t {
     AtaPio,
     AhciSata,
     Nvme,
+    Emmc,
+    SdCard,
+    UsbMsc,
     VirtioBlk,
     Loopback
 };

@@ -75,15 +75,34 @@ uint16_t read_config16(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) 
     return static_cast<uint16_t>((val >> ((offset & 2u) * 8u)) & 0xFFFFu);
 }
 
+void write_config16(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint16_t value) {
+    const uint32_t shift = (offset & 2u) * 8u;
+    uint32_t cur = read_config32(bus, slot, func, offset);
+    cur &= ~(0xFFFFu << shift);
+    cur |= (static_cast<uint32_t>(value) << shift);
+    write_config32(bus, slot, func, offset, cur);
+}
+
+uint8_t read_config8(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
+    const uint32_t val = read_config32(bus, slot, func, offset);
+    return static_cast<uint8_t>((val >> ((offset & 3u) * 8u)) & 0xFFu);
+}
+
 void enable_bus_mastering(const Device& dev) {
     uint32_t cmd = read_config32(dev.bus, dev.slot, dev.func, 0x04);
     cmd |= (1u << 1) | (1u << 2); // Memory Space + Bus Master Enable
     write_config32(dev.bus, dev.slot, dev.func, 0x04, cmd);
 }
 
+void enable_io_and_mem(const Device& dev) {
+    uint32_t cmd = read_config32(dev.bus, dev.slot, dev.func, 0x04);
+    cmd |= (1u << 0) | (1u << 1) | (1u << 2); // I/O + Memory Space + Bus Master Enable
+    write_config32(dev.bus, dev.slot, dev.func, 0x04, cmd);
+}
+
 void scan() {
     g_device_count = 0;
-    for (uint16_t bus = 0; bus < 8; ++bus) {
+    for (uint16_t bus = 0; bus < 256; ++bus) {
         for (uint8_t slot = 0; slot < 32; ++slot) {
             const uint32_t id = read_config32(static_cast<uint8_t>(bus), slot, 0, 0x00);
             if ((id & 0xFFFFu) == 0xFFFFu) continue;
@@ -121,6 +140,19 @@ const Device* find_by_class(uint8_t class_code, uint8_t subclass) {
             return &g_devices[i];
         }
     }
+    return nullptr;
+}
+
+const Device* find_by_class_progif(uint8_t class_code, uint8_t subclass, uint8_t prog_if, size_t start_index, size_t* out_next_index) {
+    for (size_t i = start_index; i < g_device_count; ++i) {
+        if (g_devices[i].class_code == class_code &&
+            g_devices[i].subclass == subclass &&
+            (prog_if == 0xFFu || g_devices[i].prog_if == prog_if)) {
+            if (out_next_index) *out_next_index = i + 1;
+            return &g_devices[i];
+        }
+    }
+    if (out_next_index) *out_next_index = g_device_count;
     return nullptr;
 }
 

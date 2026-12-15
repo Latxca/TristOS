@@ -18,8 +18,10 @@ struct DriveProbe {
     bool has_tristos;
     bool legacy_offset_zero;
     bool has_users_db;
+    bool has_ntfs;
     uint32_t record_count;
     char detected_version[32];
+    char ntfs_label[32];
 };
 
 // Returns true when booted from Live ISO/DVD/USB (Lite Mode) or when no internal

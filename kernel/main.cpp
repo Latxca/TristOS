@@ -14,9 +14,14 @@
 #include "devices.hpp"
 #include "drivers.hpp"
 #include "drivers/ata.hpp"
+#include "drivers/fb_console.hpp"
+#include "drivers/hp_stream.hpp"
 #include "drivers/keyboard.hpp"
 #include "drivers/pci.hpp"
+#include "drivers/power.hpp"
+#include "drivers/sdhci.hpp"
 #include "drivers/serial.hpp"
+#include "drivers/xhci.hpp"
 #include "fs.hpp"
 #include "fs_io.hpp"
 #include "hardware.hpp"
@@ -73,9 +78,15 @@ static void taskbar_render() {
     const char* bar = " Start | Explorer | TristCmd | Settings | Ctrl+Alt+Del: Security ";
     for (uint32_t i = 0; i < 80; ++i) {
         vga_text[24 * 80 + i] = 0x1720;
+        if (drivers::fb_console::is_active()) {
+            drivers::fb_console::put_cell(i, 24, ' ', 0x17);
+        }
     }
     for (uint32_t i = 0; bar[i] != 0 && i < 80; ++i) {
         vga_text[24 * 80 + i] = static_cast<uint16_t>(0x1700 | static_cast<uint8_t>(bar[i]));
+        if (drivers::fb_console::is_active()) {
+            drivers::fb_console::put_cell(i, 24, bar[i], 0x17);
+        }
     }
 }
 
@@ -91,6 +102,9 @@ static void scroll_up_if_needed() {
     for (uint32_t col = 0; col < 80; ++col) {
         vga_text[23 * 80 + col] = blank;
     }
+    if (drivers::fb_console::is_active()) {
+        drivers::fb_console::scroll_up(24, g_vga_attr);
+    }
     cursor = 23 * 80;
     taskbar_render();
 }
@@ -101,6 +115,9 @@ void console_init() {
     for (uint32_t i = 0; i < 80 * 24; ++i) {
         vga_text[i] = blank;
     }
+    if (drivers::fb_console::is_active()) {
+        drivers::fb_console::clear(g_vga_attr);
+    }
     taskbar_render();
     clock::update_screen();
 }
@@ -110,6 +127,9 @@ void console_set_color(uint8_t vga_attr) {
     for (uint32_t i = 0; i < 80 * 24; ++i) {
         const uint8_t ch = static_cast<uint8_t>(vga_text[i] & 0xFFu);
         vga_text[i] = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | ch);
+        if (drivers::fb_console::is_active()) {
+            drivers::fb_console::put_cell(i % 80u, i / 80u, static_cast<char>(ch), g_vga_attr);
+        }
     }
 }
 
@@ -125,10 +145,17 @@ void console_write(const char* text) {
             if (cursor > 0) {
                 --cursor;
                 vga_text[cursor] = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | ' ');
+                if (drivers::fb_console::is_active()) {
+                    drivers::fb_console::put_cell(cursor % 80u, cursor / 80u, ' ', g_vga_attr);
+                }
             }
         } else {
             scroll_up_if_needed();
-            vga_text[cursor++] = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | static_cast<uint8_t>(c));
+            vga_text[cursor] = static_cast<uint16_t>((static_cast<uint16_t>(g_vga_attr) << 8) | static_cast<uint8_t>(c));
+            if (drivers::fb_console::is_active()) {
+                drivers::fb_console::put_cell(cursor % 80u, cursor / 80u, c, g_vga_attr);
+            }
+            ++cursor;
             scroll_up_if_needed();
         }
     }
@@ -233,10 +260,7 @@ static void wait_any_key_impl() {
 static void power_off_impl() {
     console_write_line("Flushing filesystem and powering off...");
     (void)fs::sync(&g_volume);
-    // QEMU / Bochs ACPI shutdown ports
-    asm volatile("outw %0, %1" : : "a"(static_cast<uint16_t>(0x2000)), "Nd"(static_cast<uint16_t>(0x604)));
-    asm volatile("outw %0, %1" : : "a"(static_cast<uint16_t>(0x2000)), "Nd"(static_cast<uint16_t>(0xB004)));
-    for (;;) asm volatile("cli; hlt");
+    drivers::power::acpi_power_off();
 }
 
 static void security_menu() {
@@ -475,30 +499,35 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     // 2. Early serial + boot logo splash (OEM ACPI BGRT or tristosbootimg fallback)
     (void)drivers::serial::init();
     settings_init();
+    drivers::fb_console::init(boot_info_ptr);
     bootlogo::init_and_show(boot_info_ptr);
     bootlogo::advance_spinner("Initializing memory & interrupts...");
 
     // 3. Physical memory manager, VM, GDT/TSS, IDT/PIC/PIT, PS/2 Keyboard
-    pmm::init();
+    pmm::init(boot_info_ptr);
     arch::x86_64::init_gdt_and_tss(0x90000);
     arch::x86_64::init_interrupts();
     drivers::keyboard().init();
     g_proc_table.init();
     api::init();
 
-    // 4. Hardware & Storage discovery (PCI + ATA PIO + RAMDisk)
-    bootlogo::advance_spinner("Scanning PCI & storage drives...");
+    // 4. Hardware & Storage discovery (PCI + ATA PIO + eMMC/SDHCI + xHCI USB 3.1)
+    bootlogo::advance_spinner("Scanning PCI, eMMC, USB 3.1 & drives...");
     drivers::pci::scan();
     (void)storage::init();
     const size_t ata_count = drivers::ata::probe_and_register();
+    const size_t sdhci_count = drivers::sdhci::probe_and_register();
+    (void)drivers::xhci::probe_and_init();
 
-    // 5. Network (e1000 + ARP/IP/ICMP/UDP/DHCP/DNS/SNTP/TCP + Network Safety)
+    // 5. Network (e1000 Ethernet or RTL8822BE Wi-Fi 5 + Network Safety)
     bootlogo::advance_spinner("Initializing network & safety...");
-    const bool nic_ok = net::probe_and_init_e1000();
+    const bool nic_ok = net::probe_and_init_nic();
 
-    // 6. Subsystem initialization
+    // 6. Subsystem initialization & laptop compatibility profile
     bootlogo::advance_spinner("Starting TristOS 4.0 services...");
-    hardware::detect(&g_system_info);
+    hardware::detect(&g_system_info, boot_info_ptr);
+    drivers::hp_stream::probe();
+    drivers::power::init(boot_info_ptr);
     processes::initialize(&g_process_table_legacy);
     services::initialize(&g_service_state);
     audio::initialize(&g_audio_state);
@@ -534,10 +563,15 @@ extern "C" void _start(uint64_t boot_info_ptr) {
                            : "tristosbootimg (no OEM BGRT present)");
 
     hardware::show(&g_system_info);
+    drivers::hp_stream::show_summary();
+    drivers::power::show_status();
+    drivers::xhci::show_ports();
     drivers::show(&driver_table);
 
-    console_write("ATA disks detected: ");
+    console_write("Disks detected: ATA=");
     console_write_dec(ata_count);
+    console_write("  eMMC/SDHCI=");
+    console_write_dec(sdhci_count);
     console_write_line("");
     net::show_status();
 
@@ -585,6 +619,9 @@ extern "C" void _start(uint64_t boot_info_ptr) {
                 boot_vol_dev = probes[i].device;
                 break;
             }
+        }
+        if (boot_vol_dev == nullptr) {
+            boot_vol_dev = drivers::sdhci::primary_emmc();
         }
         if (boot_vol_dev == nullptr) {
             boot_vol_dev = drivers::ata::primary_disk();

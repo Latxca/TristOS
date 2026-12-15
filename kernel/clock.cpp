@@ -4,6 +4,7 @@
 
 #include "clock.hpp"
 #include "arch/x86_64/idt.hpp"
+#include "drivers/fb_console.hpp"
 
 namespace trist::clock {
 
@@ -136,6 +137,21 @@ void set_from_unix_timestamp(uint64_t unix_seconds) {
 void update_screen() {
     read_rtc();
     const char* label = "CLK ";
+    if (drivers::fb_console::is_active()) {
+        const uint32_t row = 24;
+        const uint32_t base = 68;
+        const uint8_t attr = 0x1F;
+        for (uint32_t i = 0; label[i] != 0; ++i) drivers::fb_console::put_cell(base + i, row, label[i], attr);
+        drivers::fb_console::put_cell(base + 4, row, static_cast<char>('0' + digit(current.hour, 10)), attr);
+        drivers::fb_console::put_cell(base + 5, row, static_cast<char>('0' + digit(current.hour, 1)), attr);
+        drivers::fb_console::put_cell(base + 6, row, ':', attr);
+        drivers::fb_console::put_cell(base + 7, row, static_cast<char>('0' + digit(current.minute, 10)), attr);
+        drivers::fb_console::put_cell(base + 8, row, static_cast<char>('0' + digit(current.minute, 1)), attr);
+        drivers::fb_console::put_cell(base + 9, row, ':', attr);
+        drivers::fb_console::put_cell(base + 10, row, static_cast<char>('0' + digit(current.second, 10)), attr);
+        drivers::fb_console::put_cell(base + 11, row, static_cast<char>('0' + digit(current.second, 1)), attr);
+        return;
+    }
     for (uint32_t i = 0; label[i] != 0; ++i) video[68 + i] = cell(label[i]);
     video[73] = cell(static_cast<char>('0' + digit(current.hour, 10)));
     video[74] = cell(static_cast<char>('0' + digit(current.hour, 1)));

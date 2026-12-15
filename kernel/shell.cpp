@@ -6,7 +6,15 @@
 #include "audio.hpp"
 #include "boot_logo.hpp"
 #include "clock.hpp"
+#include "drivers/hda.hpp"
+#include "drivers/hp_stream.hpp"
+#include "drivers/intel_uhd.hpp"
+#include "drivers/power.hpp"
+#include "drivers/rtl8822be.hpp"
+#include "drivers/sdhci.hpp"
+#include "drivers/xhci.hpp"
 #include "net.hpp"
+#include "ntfs.hpp"
 #include "partitions.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
@@ -637,7 +645,8 @@ void print_help() {
     out_line("  SYSTEMINFO / TASKLIST / TASKMGR / SERVICES / EVENTS / CHKDSK / MEM / LSBLK / DISKPART / SYNC");
     out_line("  EXPLORER / DESKTOP / SYSTEMUI / CONTROLPANEL / BACKUP / CALENDAR / CONTACTS");
     out_line("  IPCONFIG / DHCP / PING / NSLOOKUP / SNTP / HTTP / NETSAFETY");
-    out_line("  EDIT / CALC / BROWSER / CERTMGR / TELEPHONE / CODECTEST / BOOTLOGO / BEEP / CLIP");
+    out_line("  HWINFO / WIFI / BATTERY / CLIP");
+    out_line("  NTFS [scan|ls|cat|copy] / BRIGHTNESS / CODECTEST / BOOTLOGO / BEEP");
     out_line("  INSTALL / SETUP     Launch TristOS Drive Installer & Updater (Lite Mode)");
     out_line("  LOCK                Lock workstation");
     out_line("  START / RUN <app>   Invoke a .texe binary (including Ring 3)");
@@ -894,6 +903,130 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         try_invoke_app("setup.texe", 0, nullptr);
     } else if (str_eq_ci(cmd, "codectest")) {
         video::run_codec_self_test();
+    } else if (str_eq_ci(cmd, "hwinfo")) {
+        drivers::hp_stream::show_summary();
+        drivers::intel_uhd::show_status();
+        drivers::xhci::show_ports();
+        drivers::hda::show_status();
+        drivers::rtl8822be::show_status();
+        drivers::power::show_status();
+    } else if (str_eq_ci(cmd, "battery")) {
+        drivers::power::refresh();
+        drivers::power::show_status();
+    } else if (str_eq_ci(cmd, "wifi")) {
+        if (argc > 1 && str_eq_ci(argv[1], "off")) {
+            drivers::rtl8822be::disconnect_link();
+            out_line("Wi-Fi radio turned OFF.");
+        } else if (argc > 2 && str_eq_ci(argv[1], "connect")) {
+            out_line(drivers::rtl8822be::connect_network(argv[2]) ? "Wi-Fi profile active." : "No Wi-Fi adapter detected.");
+        } else {
+            drivers::rtl8822be::show_status();
+        }
+    } else if (str_eq_ci(cmd, "brightness")) {
+        if (argc < 2) {
+            out("Display brightness: "); out_u64(drivers::intel_uhd::state().brightness_pct); out_line("%");
+        } else {
+            const uint8_t pct = static_cast<uint8_t>(parse_u32_simple(argv[1], 80));
+            out_line(drivers::intel_uhd::set_brightness(pct) ? "Backlight duty updated." : "Brightness setting recorded (no Intel BLC PWM MMIO).");
+        }
+    } else if (str_eq_ci(cmd, "ntfs")) {
+        ntfs::PartitionProbe parts[ntfs::kMaxProbeTargets]{};
+        const size_t n_parts = ntfs::scan_partitions(parts);
+        if (argc <= 1 || str_eq_ci(argv[1], "scan")) {
+            if (n_parts == 0) {
+                out_line("No NTFS partitions detected.");
+            } else {
+                out("Detected NTFS volumes ("); out_u64(n_parts); out_line("):");
+                for (size_t i = 0; i < n_parts; ++i) {
+                    out("  ["); out_u64(i); out("] ");
+                    out(parts[i].device->info().name);
+                    out("  label="); out(parts[i].info.label);
+                    out("  NTFS v"); out_u64(parts[i].info.major_ver); out("."); out_u64(parts[i].info.minor_ver);
+                    out("  cluster="); out_u64(parts[i].info.cluster_size);
+                    out("B  size="); out_u64(parts[i].size_bytes / (1024ULL * 1024ULL));
+                    out_line(" MiB");
+                }
+            }
+        } else if (argc >= 3 && (str_eq_ci(argv[1], "ls") || str_eq_ci(argv[1], "dir"))) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx >= n_parts) {
+                out_line("Invalid NTFS volume index. Run NTFS scan first.");
+            } else {
+                static ntfs::Volume nvol;
+                if (!ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    out_line("Failed to mount NTFS volume.");
+                } else {
+                    const char* p = (argc >= 4) ? argv[3] : "/";
+                    ntfs::DirEntry ents[ntfs::kMaxDirEntries]{};
+                    size_t cnt = 0;
+                    if (!ntfs::list_directory(&nvol, p, ents, ntfs::kMaxDirEntries, &cnt)) {
+                        out_line("NTFS directory not found or unsupported index.");
+                    } else {
+                        for (size_t i = 0; i < cnt; ++i) {
+                            out(ents[i].is_directory ? "  <DIR>  " : "         ");
+                            out(ents[i].name);
+                            if (!ents[i].is_directory) {
+                                out("  ("); out_u64(ents[i].file_size); out(" B)");
+                            }
+                            out_line("");
+                        }
+                    }
+                    ntfs::unmount(&nvol);
+                }
+            }
+        } else if (argc >= 4 && str_eq_ci(argv[1], "cat")) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx >= n_parts) {
+                out_line("Invalid NTFS volume index.");
+            } else {
+                static ntfs::Volume nvol;
+                if (ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    char buf[2049]{};
+                    size_t rd = 0;
+                    if (ntfs::read_file(&nvol, argv[3], 0, 2048, buf, &rd)) {
+                        buf[rd] = '\0';
+                        out_line(buf);
+                    } else {
+                        out_line("Failed reading NTFS file.");
+                    }
+                    ntfs::unmount(&nvol);
+                }
+            }
+        } else if (argc >= 5 && str_eq_ci(argv[1], "copy")) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx >= n_parts || !g_ctx.volume || !g_ctx.volume->mounted) {
+                out_line("Invalid NTFS volume index or T: not mounted.");
+            } else {
+                static ntfs::Volume nvol;
+                if (ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    char dst_path[fs::kMaxPathLen]{};
+                    resolve_path(argv[4], dst_path);
+                    uint8_t buf[4096]{};
+                    fs::FileHandle* fh = nullptr;
+                    if (fs::open(g_ctx.volume, dst_path,
+                                 fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &fh) == fs::Status::Ok) {
+                        uint64_t off = 0;
+                        size_t rd = 0;
+                        bool ok = true;
+                        while (ntfs::read_file(&nvol, argv[3], off, sizeof(buf), buf, &rd) && rd > 0) {
+                            size_t wr = 0;
+                            if (fs::write(g_ctx.volume, fh, rd, buf, &wr) != fs::Status::Ok) { ok = false; break; }
+                            off += rd;
+                            if (rd < sizeof(buf)) break;
+                        }
+                        (void)fs::close(g_ctx.volume, fh);
+                        (void)fs::sync(g_ctx.volume);
+                        out(ok ? "Copied bytes from NTFS: " : "Copy failed after bytes: ");
+                        out_u64(off); out_line("");
+                    } else {
+                        out_line("Failed creating destination file on T:.");
+                    }
+                    ntfs::unmount(&nvol);
+                }
+            }
+        } else {
+            out_line("Usage: NTFS [scan | ls <vol> [path] | cat <vol> <path> | copy <vol> <src> <dst>]");
+        }
     } else if (str_eq_ci(cmd, "bootlogo")) {
         const auto& bs = bootlogo::status();
         out("Boot logo source: ");
