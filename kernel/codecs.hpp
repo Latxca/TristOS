@@ -42,5 +42,13 @@ int32_t trist_codec_i420_to_bgra(const uint8_t* y_ptr,
                                  size_t out_cap_pixels);
 int32_t trist_x509_inspect_der(const uint8_t* der_ptr, size_t len, TristX509Info* out_info);
 void trist_sha256(const uint8_t* data_ptr, size_t len, uint8_t out_hash[32]);
+void trist_hmac_sha256(const uint8_t* key_ptr,
+                       size_t key_len,
+                       const uint8_t* msg_ptr,
+                       size_t msg_len,
+                       uint8_t out_mac[32]);
+int32_t trist_base64_encode(const uint8_t* src_ptr, size_t src_len, char* dst_ptr, size_t dst_cap, size_t* out_len);
+int32_t trist_base64_decode(const char* src_ptr, size_t src_len, uint8_t* dst_ptr, size_t dst_cap, size_t* out_len);
+uint64_t trist_fnv1a_64(const uint8_t* data_ptr, size_t len);
 
 } // extern "C"

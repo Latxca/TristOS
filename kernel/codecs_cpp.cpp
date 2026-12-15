@@ -462,4 +462,125 @@ void trist_sha256(const uint8_t* data_ptr, size_t len, uint8_t out_hash[32]) {
     }
 }
 
+void trist_hmac_sha256(const uint8_t* key_ptr,
+                       size_t key_len,
+                       const uint8_t* msg_ptr,
+                       size_t msg_len,
+                       uint8_t out_mac[32]) {
+    if (!out_mac) return;
+    uint8_t k_block[64]{};
+    if (key_ptr && key_len > 64) {
+        trist_sha256(key_ptr, key_len, k_block);
+    } else if (key_ptr) {
+        for (size_t i = 0; i < key_len; ++i) k_block[i] = key_ptr[i];
+    }
+
+    uint8_t ipad[64]{};
+    uint8_t opad[64]{};
+    for (size_t i = 0; i < 64; ++i) {
+        ipad[i] = static_cast<uint8_t>(k_block[i] ^ 0x36u);
+        opad[i] = static_cast<uint8_t>(k_block[i] ^ 0x5Cu);
+    }
+
+    uint32_t inner_state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    sha256_block(inner_state, ipad);
+
+    uint8_t blk[64]{};
+    size_t pos = 0;
+    for (size_t i = 0; i < msg_len && msg_ptr != nullptr; ++i) {
+        blk[pos++] = msg_ptr[i];
+        if (pos == 64) {
+            sha256_block(inner_state, blk);
+            pos = 0;
+        }
+    }
+    blk[pos++] = 0x80u;
+    if (pos > 56) {
+        while (pos < 64) blk[pos++] = 0;
+        sha256_block(inner_state, blk);
+        pos = 0;
+    }
+    while (pos < 56) blk[pos++] = 0;
+    const uint64_t inner_bits = static_cast<uint64_t>(64 + msg_len) * 8ULL;
+    for (size_t i = 0; i < 8; ++i) {
+        blk[56 + i] = static_cast<uint8_t>((inner_bits >> ((7 - i) * 8)) & 0xFFu);
+    }
+    sha256_block(inner_state, blk);
+
+    uint8_t outer_buf[96]{};
+    for (size_t i = 0; i < 64; ++i) outer_buf[i] = opad[i];
+    for (size_t i = 0; i < 8; ++i) {
+        outer_buf[64 + i * 4 + 0] = static_cast<uint8_t>((inner_state[i] >> 24) & 0xFFu);
+        outer_buf[64 + i * 4 + 1] = static_cast<uint8_t>((inner_state[i] >> 16) & 0xFFu);
+        outer_buf[64 + i * 4 + 2] = static_cast<uint8_t>((inner_state[i] >> 8) & 0xFFu);
+        outer_buf[64 + i * 4 + 3] = static_cast<uint8_t>(inner_state[i] & 0xFFu);
+    }
+    trist_sha256(outer_buf, sizeof(outer_buf), out_mac);
+}
+
+int32_t trist_base64_encode(const uint8_t* src_ptr, size_t src_len, char* dst_ptr, size_t dst_cap, size_t* out_len) {
+    if (out_len) *out_len = 0;
+    if (!dst_ptr || dst_cap == 0) return -1;
+    static constexpr char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t si = 0;
+    size_t di = 0;
+    while (si < src_len && src_ptr != nullptr) {
+        if (di + 5 > dst_cap) return -1;
+        const uint32_t b0 = src_ptr[si];
+        const uint32_t b1 = (si + 1 < src_len) ? src_ptr[si + 1] : 0u;
+        const uint32_t b2 = (si + 2 < src_len) ? src_ptr[si + 2] : 0u;
+        const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+        dst_ptr[di + 0] = kTbl[(triple >> 18) & 0x3Fu];
+        dst_ptr[di + 1] = kTbl[(triple >> 12) & 0x3Fu];
+        dst_ptr[di + 2] = (si + 1 < src_len) ? kTbl[(triple >> 6) & 0x3Fu] : '=';
+        dst_ptr[di + 3] = (si + 2 < src_len) ? kTbl[triple & 0x3Fu] : '=';
+        di += 4;
+        si += 3;
+    }
+    if (di < dst_cap) dst_ptr[di] = '\0';
+    if (out_len) *out_len = di;
+    return 0;
+}
+
+int32_t trist_base64_decode(const char* src_ptr, size_t src_len, uint8_t* dst_ptr, size_t dst_cap, size_t* out_len) {
+    if (out_len) *out_len = 0;
+    if (!src_ptr || !dst_ptr) return -1;
+    uint32_t val = 0;
+    uint32_t bits = 0;
+    size_t di = 0;
+    for (size_t i = 0; i < src_len; ++i) {
+        const char c = src_ptr[i];
+        if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
+        uint32_t d = 0;
+        if (c >= 'A' && c <= 'Z') d = static_cast<uint32_t>(c - 'A');
+        else if (c >= 'a' && c <= 'z') d = static_cast<uint32_t>(c - 'a' + 26);
+        else if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0' + 52);
+        else if (c == '+') d = 62;
+        else if (c == '/') d = 63;
+        else return -1;
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (di >= dst_cap) return -1;
+            dst_ptr[di++] = static_cast<uint8_t>((val >> bits) & 0xFFu);
+        }
+    }
+    if (out_len) *out_len = di;
+    return 0;
+}
+
+uint64_t trist_fnv1a_64(const uint8_t* data_ptr, size_t len) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    if (!data_ptr) return h;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= data_ptr[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
 } // extern "C"
