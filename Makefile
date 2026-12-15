@@ -44,6 +44,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/shell.o \
 	$(BUILD)/version.o \
 	$(BUILD)/net.o \
+	$(BUILD)/partitions.o \
 	$(BUILD)/pcb.o \
 	$(BUILD)/pmm.o \
 	$(BUILD)/texe.o \

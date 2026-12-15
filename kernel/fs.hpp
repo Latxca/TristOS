@@ -108,6 +108,7 @@ struct Volume {
 Status bind_device(Volume* vol, trist::storage::BlockDevice* device);
 Status format(Volume* vol, trist::storage::BlockDevice* device = nullptr, uint64_t base_offset = 0);
 Status mount(Volume* vol, trist::storage::BlockDevice* device = nullptr);
+Status mount_at_offset(Volume* vol, trist::storage::BlockDevice* device, uint64_t base_offset);
 Status sync(Volume* vol);
 Status unmount(Volume* vol);
 

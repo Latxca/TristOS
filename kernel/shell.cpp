@@ -7,6 +7,7 @@
 #include "boot_logo.hpp"
 #include "clock.hpp"
 #include "net.hpp"
+#include "partitions.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
 #include "services.hpp"
@@ -633,7 +634,7 @@ void print_help() {
     out_line("  SET / PATH          Display or set environment variables");
     out_line("  VER / VOL / LICENSE Display OS version, volume label, or license");
     out_line("  WHOAMI / HOSTNAME   Display active user and computer name");
-    out_line("  SYSTEMINFO / TASKLIST / TASKMGR / SERVICES / EVENTS / CHKDSK / MEM / LSBLK / SYNC");
+    out_line("  SYSTEMINFO / TASKLIST / TASKMGR / SERVICES / EVENTS / CHKDSK / MEM / LSBLK / DISKPART / SYNC");
     out_line("  EXPLORER / DESKTOP / SYSTEMUI / CONTROLPANEL / BACKUP / CALENDAR / CONTACTS");
     out_line("  IPCONFIG / DHCP / PING / NSLOOKUP / SNTP / HTTP / NETSAFETY");
     out_line("  EDIT / CALC / BROWSER / CERTMGR / TELEPHONE / CODECTEST / BOOTLOGO / BEEP / CLIP");
@@ -758,13 +759,42 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         const size_t n = storage::device_count();
         out("Block devices: "); out_u64(n); out_line("");
         for (size_t i = 0; i < n; ++i) {
-            const auto* d = storage::get_device_by_index(i);
-            if (d) {
-                out("  "); out(d->info().name);
-                out("  sectors="); out_u64(d->info().block_count);
-                out("  size="); out_u64(d->info().total_bytes() / 1024); out_line(" KiB");
+            auto* d = storage::get_device_by_index(i);
+            if (!d) continue;
+            out("  ["); out_u64(i); out("] "); out(d->info().name);
+            out("  sectors="); out_u64(d->info().block_count);
+            out("  size="); out_u64(d->info().total_bytes() / 1024); out_line(" KiB");
+            partitions::MbrSector mbr{};
+            if (partitions::read_mbr(d, &mbr) == partitions::Status::Ok) {
+                if (partitions::is_gpt_protective_mbr(mbr)) {
+                    partitions::GptPartitionInfo gpt[8]{};
+                    size_t gcnt = 0;
+                    if (partitions::read_gpt_partitions(d, gpt, 8, &gcnt) == partitions::Status::Ok) {
+                        for (size_t p = 0; p < gcnt; ++p) {
+                            out("      GPT "); out_u64(gpt[p].index);
+                            out(" LBA="); out_u64(gpt[p].first_lba);
+                            out(".."); out_u64(gpt[p].last_lba);
+                            out(" "); out_line(gpt[p].name);
+                        }
+                    }
+                } else {
+                    for (size_t p = 0; p < partitions::kMaxMbrPartitions; ++p) {
+                        const auto& e = mbr.entries[p];
+                        if (e.type == partitions::kTypeEmpty && e.sector_count == 0) continue;
+                        out("      MBR "); out_u64(p + 1);
+                        out(e.boot_indicator == 0x80 ? " [ACT] " : "       ");
+                        out(partitions::type_name(e.type));
+                        out(" LBA="); out_u64(e.start_lba);
+                        out(" size="); out_u64((static_cast<uint64_t>(e.sector_count) * 512ULL) / (1024 * 1024));
+                        out_line(" MiB");
+                    }
+                }
             }
         }
+    } else if (str_eq_ci(cmd, "diskpart")) {
+        partitions::run_diskpart_cli();
+    } else if (str_eq_ci(cmd, "diskmgmt")) {
+        try_invoke_app("diskmgmt.texe", 0, nullptr);
     } else if (str_eq_ci(cmd, "sync")) {
         if (g_ctx.volume && g_ctx.volume->mounted) {
             out("Sync T: -> ");

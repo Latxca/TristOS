@@ -17,6 +17,7 @@
 #include "kernel.hpp"
 #include "media.hpp"
 #include "net.hpp"
+#include "partitions.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
 #include "services.hpp"
@@ -170,6 +171,7 @@ const char* default_title_for(AppKind kind) {
         case AppKind::Backup:       return "backup.texe";
         case AppKind::Calculator:   return "calculator.texe";
         case AppKind::SystemUi:     return "systemui.texe - Theme & UI";
+        case AppKind::DiskManager:  return "diskmgmt.texe - Partitions";
         default:                    return "TristOS App";
     }
 }
@@ -186,6 +188,7 @@ const char* short_tab_for(AppKind kind) {
         case AppKind::Backup:       return "Backup";
         case AppKind::Calculator:   return "Calc";
         case AppKind::SystemUi:     return "SysUI";
+        case AppKind::DiskManager:  return "DiskMgmt";
         default:                    return "App";
     }
 }
@@ -439,12 +442,13 @@ void render_controlpanel_window(Window& win, uint8_t body_attr) {
         "6. Certificate Trust Manager (certmgr.texe)",
         "7. Network & Web Browser (webbrowser.texe)",
         "8. Backup & Restore Utility (backup.texe)",
-        "9. Desktop Theme & System UI (systemui.texe)"
+        "9. Desktop Theme & System UI (systemui.texe)",
+        "10. Disk & Partition Management (diskmgmt.texe)"
     };
     const int cx = win.x + 2;
     const int cy = win.y + 1;
     draw_text(cx, cy, "Select a Control Panel applet (Up/Dn + Enter):", body_attr, win.w - 4);
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 10; ++i) {
         const uint8_t attr = (i == win.selected) ? 0x1F : body_attr;
         fill_rect(cx, cy + 2 + i, win.w - 4, 1, ' ', attr);
         draw_text(cx, cy + 2 + i, kApplets[i], attr, win.w - 4);
@@ -555,6 +559,63 @@ void render_systemui_window(Window& win, uint8_t body_attr) {
     draw_text(cx + 2, cy + 9, "[N] Send test desktop notification", body_attr);
 }
 
+void render_diskmgmt_window(Window& win, uint8_t body_attr) {
+    const int cx = win.x + 2;
+    const int cy = win.y + 1;
+    const int cw = win.w - 4;
+    const size_t disk_cnt = storage::device_count();
+    if (disk_cnt == 0) {
+        draw_text(cx, cy, "No storage devices detected.", body_attr);
+        return;
+    }
+    if (win.scroll >= static_cast<int>(disk_cnt)) win.scroll = static_cast<int>(disk_cnt) - 1;
+    if (win.scroll < 0) win.scroll = 0;
+
+    storage::BlockDevice* dev = storage::get_device_by_index(static_cast<size_t>(win.scroll));
+    draw_text(cx, cy, "Disk [</>] ", body_attr);
+    draw_u64(cx + 11, cy, static_cast<uint64_t>(win.scroll), body_attr);
+    draw_text(cx + 13, cy, dev ? dev->info().name : "?", body_attr, 16);
+    draw_text(cx + 30, cy, "Size(MiB):", body_attr);
+    draw_u64(cx + 40, cy, dev ? (dev->info().total_bytes() / (1024 * 1024)) : 0, body_attr);
+    draw_text(cx, cy + 1, "Up/Dn:Part  N:New  D:Del  A:Active  F:Fmt  L:DiskPart", static_cast<uint8_t>((body_attr & 0xF0) | 0x01), cw);
+
+    if (!dev) return;
+    partitions::MbrSector mbr{};
+    const auto st = partitions::read_mbr(dev, &mbr);
+    if (st == partitions::Status::NoMbr) {
+        draw_text(cx, cy + 3, "Unpartitioned / Raw disk (no MBR). Press [N] to init & create.", body_attr, cw);
+    } else if (st == partitions::Status::Ok && partitions::is_gpt_protective_mbr(mbr)) {
+        partitions::GptPartitionInfo gpt[8]{};
+        size_t gcnt = 0;
+        (void)partitions::read_gpt_partitions(dev, gpt, 8, &gcnt);
+        draw_text(cx, cy + 3, "GPT Disk (Read-Only View):", body_attr);
+        for (size_t i = 0; i < gcnt && i < 8; ++i) {
+            draw_u64(cx, cy + 4 + static_cast<int>(i), gpt[i].index, body_attr);
+            draw_text(cx + 3, cy + 4 + static_cast<int>(i), gpt[i].name, body_attr, 20);
+            draw_u64(cx + 24, cy + 4 + static_cast<int>(i), (gpt[i].sector_count() * 512ULL) / (1024 * 1024), body_attr);
+            draw_text(cx + 31, cy + 4 + static_cast<int>(i), "MiB", body_attr);
+        }
+    } else if (st == partitions::Status::Ok) {
+        for (int s = 0; s < 4; ++s) {
+            const auto& e = mbr.entries[s];
+            const uint8_t attr = (s == win.selected) ? 0x1F : body_attr;
+            fill_rect(cx, cy + 3 + s * 2, cw, 1, ' ', attr);
+            draw_text(cx, cy + 3 + s * 2, "P", attr);
+            draw_u64(cx + 1, cy + 3 + s * 2, static_cast<uint64_t>(s + 1), attr);
+            if (e.type == partitions::kTypeEmpty && e.sector_count == 0) {
+                draw_text(cx + 4, cy + 3 + s * 2, "<Free / Unallocated Slot>", attr);
+            } else {
+                draw_text(cx + 4, cy + 3 + s * 2, (e.boot_indicator == 0x80) ? "[ACT]" : "[   ]", attr);
+                draw_text(cx + 10, cy + 3 + s * 2, partitions::type_name(e.type), attr, 14);
+                draw_text(cx + 25, cy + 3 + s * 2, "LBA:", attr);
+                draw_u64(cx + 29, cy + 3 + s * 2, e.start_lba, attr);
+                draw_u64(cx + 40, cy + 3 + s * 2, (static_cast<uint64_t>(e.sector_count) * 512ULL) / (1024 * 1024), attr);
+                draw_text(cx + 47, cy + 3 + s * 2, "MiB", attr);
+            }
+        }
+    }
+}
+
 void render_window_contents(Window& win, uint8_t body_attr) {
     switch (win.kind) {
         case AppKind::FileExplorer: render_explorer_window(win, body_attr); break;
@@ -567,6 +628,7 @@ void render_window_contents(Window& win, uint8_t body_attr) {
         case AppKind::Backup:       render_backup_window(win, body_attr); break;
         case AppKind::Calculator:   render_calculator_window(win, body_attr); break;
         case AppKind::SystemUi:     render_systemui_window(win, body_attr); break;
+        case AppKind::DiskManager:  render_diskmgmt_window(win, body_attr); break;
     }
 }
 
@@ -838,7 +900,7 @@ void handle_window_key(Window& win, char ch) {
         }
         case AppKind::ControlPanel:
             if (ch == 0x11 || ch == 'w' || ch == 'k') { if (win.selected > 0) --win.selected; }
-            else if (ch == 0x12 || ch == 's' || ch == 'j') { if (win.selected < 8) ++win.selected; }
+            else if (ch == 0x12 || ch == 's' || ch == 'j') { if (win.selected < 9) ++win.selected; }
             else if (ch == '\n' || ch == '\r') {
                 switch (win.selected) {
                     case 0: open_app_window(AppKind::FileExplorer); break;
@@ -850,6 +912,7 @@ void handle_window_key(Window& win, char ch) {
                     case 6: run_external_texe_from_gui("webbrowser.texe"); break;
                     case 7: open_app_window(AppKind::Backup); break;
                     case 8: open_app_window(AppKind::SystemUi); break;
+                    case 9: open_app_window(AppKind::DiskManager); break;
                 }
             }
             break;
@@ -922,6 +985,51 @@ void handle_window_key(Window& win, char ch) {
             else if (ch == '3') services::set_theme(sec, services::DesktopTheme::SlateDark);
             else if (ch == '4') services::set_theme(sec, services::DesktopTheme::EmeraldMatrix);
             else if (ch == 'n') services::push_notification("notifd", "Desktop notifications active!");
+            break;
+        }
+        case AppKind::DiskManager: {
+            const size_t disk_cnt = storage::device_count();
+            if (disk_cnt == 0) break;
+            if (ch == 0x13 || ch == '[') { if (win.scroll > 0) --win.scroll; }
+            else if (ch == 0x14 || ch == ']') { if (win.scroll + 1 < static_cast<int>(disk_cnt)) ++win.scroll; }
+            else if (ch == 0x11 || ch == 'w' || ch == 'k') { if (win.selected > 0) --win.selected; }
+            else if (ch == 0x12 || ch == 's' || ch == 'j') { if (win.selected < 3) ++win.selected; }
+            else {
+                storage::BlockDevice* dev = storage::get_device_by_index(static_cast<size_t>(win.scroll));
+                if (!dev) break;
+                const uint8_t slot = static_cast<uint8_t>(win.selected & 3);
+                if (ch == 'n') {
+                    uint64_t slba = 0, ssec = 0;
+                    if (partitions::find_free_span(dev, partitions::kDefaultBootReserveSectors, &slba, &ssec) == partitions::Status::Ok) {
+                        char sz_buf[16]{};
+                        prompt_line_modal("Partition size MiB (blank=all free):", sz_buf, sizeof(sz_buf));
+                        uint64_t req = ssec;
+                        if (sz_buf[0] >= '0' && sz_buf[0] <= '9') {
+                            uint64_t mb = 0;
+                            for (size_t k = 0; sz_buf[k] >= '0' && sz_buf[k] <= '9'; ++k) mb = mb * 10 + (sz_buf[k] - '0');
+                            if (mb > 0 && mb * 2048ULL < req) req = mb * 2048ULL;
+                        }
+                        if (partitions::create_mbr_partition(dev, slot, partitions::kTypeNtfsTristFs, slba, req, slot == 0) == partitions::Status::Ok) {
+                            services::push_notification("diskmgmt", "Partition created");
+                        }
+                    }
+                } else if (ch == 'd') {
+                    if (partitions::delete_mbr_partition(dev, slot) == partitions::Status::Ok) {
+                        services::push_notification("diskmgmt", "Partition deleted");
+                    }
+                } else if (ch == 'a') {
+                    if (partitions::set_active_partition(dev, slot) == partitions::Status::Ok) {
+                        services::push_notification("diskmgmt", "Partition marked Active");
+                    }
+                } else if (ch == 'f') {
+                    if (partitions::format_mbr_partition_tristfs(dev, slot) == partitions::Status::Ok) {
+                        services::push_notification("diskmgmt", "Formatted partition as TristFS");
+                    }
+                } else if (ch == 'l') {
+                    leave_gui_for_prompt();
+                    partitions::run_diskpart_cli();
+                }
+            }
             break;
         }
         case AppKind::Calendar:
@@ -1088,5 +1196,6 @@ void run_contacts_ui()      { open_app_window(AppKind::Contacts);     run_triste
 void run_defender_ui()      { open_app_window(AppKind::Defender);     run_tristexplorer_shell(); }
 void run_taskmgr_ui()       { open_app_window(AppKind::TaskManager);  run_tristexplorer_shell(); }
 void run_systemui()         { open_app_window(AppKind::SystemUi);     run_tristexplorer_shell(); }
+void run_diskmgmt_ui()      { open_app_window(AppKind::DiskManager);  run_tristexplorer_shell(); }
 
 } // namespace trist::ui

@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "fs.hpp"
+#include "partitions.hpp"
 
 namespace trist::fs {
 
@@ -356,6 +357,22 @@ Status format(Volume* vol, trist::storage::BlockDevice* device, uint64_t base_of
     return Status::Ok;
 }
 
+Status mount_at_offset(Volume* vol, trist::storage::BlockDevice* device, uint64_t base_offset) {
+    if (!vol || !device) {
+        return Status::InvalidArg;
+    }
+    if (vol->mounted) {
+        return Status::AlreadyMounted;
+    }
+    vol->device = device;
+    Status load_st = load_metadata_at(vol, base_offset);
+    if (load_st != Status::Ok) {
+        return load_st;
+    }
+    vol->mounted = true;
+    return Status::Ok;
+}
+
 Status mount(Volume* vol, trist::storage::BlockDevice* device) {
     if (!vol) {
         return Status::InvalidArg;
@@ -368,8 +385,35 @@ Status mount(Volume* vol, trist::storage::BlockDevice* device) {
     }
 
     if (vol->device != nullptr) {
-        // Check installed bootable HDD/SSD partition offset (LBA 512) first, then raw offset 0
-        Status load_st = load_metadata_at(vol, kInstalledPartitionOffset);
+        Status load_st = Status::NotFound;
+
+        // 1. Probe MBR / GPT partition entries first
+        trist::partitions::MbrSector mbr{};
+        if (trist::partitions::read_mbr(vol->device, &mbr) == trist::partitions::Status::Ok) {
+            if (trist::partitions::is_gpt_protective_mbr(mbr)) {
+                trist::partitions::GptPartitionInfo gpt[16]{};
+                size_t gcnt = 0;
+                if (trist::partitions::read_gpt_partitions(vol->device, gpt, 16, &gcnt) == trist::partitions::Status::Ok) {
+                    for (size_t i = 0; i < gcnt; ++i) {
+                        load_st = load_metadata_at(vol, gpt[i].first_lba * 512ULL);
+                        if (load_st == Status::Ok) break;
+                    }
+                }
+            } else {
+                for (size_t i = 0; i < trist::partitions::kMaxMbrPartitions; ++i) {
+                    const auto& e = mbr.entries[i];
+                    if (e.type != trist::partitions::kTypeEmpty && e.sector_count > 0) {
+                        load_st = load_metadata_at(vol, static_cast<uint64_t>(e.start_lba) * 512ULL);
+                        if (load_st == Status::Ok) break;
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback to legacy fixed offsets (LBA 512 and raw offset 0)
+        if (load_st != Status::Ok) {
+            load_st = load_metadata_at(vol, kInstalledPartitionOffset);
+        }
         if (load_st != Status::Ok) {
             load_st = load_metadata_at(vol, 0);
         }

@@ -5,6 +5,7 @@
 #include "installer.hpp"
 #include "clock.hpp"
 #include "kernel.hpp"
+#include "partitions.hpp"
 #include "services.hpp"
 #include "texe.hpp"
 #include "users.hpp"
@@ -14,7 +15,6 @@ namespace trist::installer {
 namespace {
 
 inline constexpr uint64_t kBootBinAddr    = 0x7C00ULL;
-inline constexpr size_t   kBootBinBytes   = 512;
 inline constexpr uint64_t kStage2BinAddr  = 0x8000ULL;
 inline constexpr size_t   kStage2BinBytes = 8192;
 inline constexpr uint64_t kKernelBinAddr  = 0x10000ULL;
@@ -116,8 +116,8 @@ bool write_install_cfg(fs::Volume* vol, const char* prev_ver) {
 
 bool write_boot_sectors_to_disk(storage::BlockDevice* dev) {
     if (!dev) return false;
-    if (dev->info().total_bytes() < fs::kInstalledPartitionOffset + 1024ULL * 1024ULL) {
-        console_write_line("Error: target drive is too small (need >= 2 MiB).");
+    if (dev->info().total_bytes() < partitions::kDefaultBootReserveSectors * 512ULL + 1024ULL * 1024ULL) {
+        console_write_line("Error: target drive is too small (need >= 3 MiB).");
         return false;
     }
 
@@ -127,8 +127,17 @@ bool write_boot_sectors_to_disk(storage::BlockDevice* dev) {
         return true;
     }
 
-    console_write_line("  [1/4] Writing MBR bootloader (LBA 0)...");
-    if (dev->write_bytes(0, kBootBinBytes, reinterpret_cast<const void*>(kBootBinAddr)) != storage::Status::Ok) {
+    console_write_line("  [1/4] Writing MBR bootstrap (preserving partition table at LBA 0)...");
+    partitions::MbrSector mbr{};
+    if (partitions::read_mbr(dev, &mbr) != partitions::Status::Ok) {
+        for (size_t i = 0; i < partitions::kMaxMbrPartitions; ++i) mbr.entries[i] = partitions::MbrEntry{};
+        mbr.signature = partitions::kMbrSignature;
+    }
+    const auto* boot_src = reinterpret_cast<const uint8_t*>(kBootBinAddr);
+    for (size_t i = 0; i < partitions::kMbrBootstrapBytes; ++i) {
+        mbr.bootstrap[i] = boot_src[i];
+    }
+    if (partitions::write_mbr(dev, mbr) != partitions::Status::Ok) {
         return false;
     }
 
@@ -286,15 +295,65 @@ void do_fresh_install(const DriveProbe probes[kMaxInstallTargets], size_t count)
     }
 
     storage::BlockDevice* target = probes[idx].device;
-    console_write("WARNING: This will partition & format ");
-    console_write(target->info().name);
-    console_write_line(" (LBA 0..511 boot+kernel, LBA 512+ T: volume).");
-    console_write("Type YES to install: ");
-    char confirm[16]{};
-    console_read_line(confirm, sizeof(confirm));
-    if (!cstr_eq(confirm, "YES")) {
-        console_write_line("Installation cancelled.");
-        return;
+    console_write_line("");
+    console_write_line("Partitioning mode for target drive:");
+    console_write_line("  [A] Automatic MBR Partition (1 MiB boot/kernel + Partition 1 T: Active)");
+    console_write_line("  [M] Manual Partition Manager (DiskPart: create/delete/size partitions)");
+    console_write("mode [A/M]> ");
+    char pmode[8]{};
+    console_read_line(pmode, sizeof(pmode));
+
+    uint64_t install_offset_bytes = partitions::kDefaultBootReserveSectors * 512ULL;
+    uint8_t chosen_slot = 0;
+
+    if (pmode[0] == 'm' || pmode[0] == 'M') {
+        partitions::run_diskpart_cli();
+        partitions::MbrSector mbr{};
+        if (partitions::read_mbr(target, &mbr) != partitions::Status::Ok) {
+            console_write_line("No MBR found after DiskPart; aborting install.");
+            return;
+        }
+        console_write("Install TristOS into MBR Partition (1..4): ");
+        char psel[8]{};
+        console_read_line(psel, sizeof(psel));
+        if (psel[0] < '1' || psel[0] > '4') {
+            console_write_line("Invalid partition slot.");
+            return;
+        }
+        chosen_slot = static_cast<uint8_t>(psel[0] - '1');
+        if (mbr.entries[chosen_slot].type == partitions::kTypeEmpty || mbr.entries[chosen_slot].sector_count < 2048) {
+            console_write_line("Selected partition is empty or < 1 MiB.");
+            return;
+        }
+        if (mbr.entries[chosen_slot].start_lba < 512) {
+            console_write_line("Selected partition overlaps boot/kernel sectors (LBA < 512).");
+            return;
+        }
+        (void)partitions::set_active_partition(target, chosen_slot);
+        install_offset_bytes = static_cast<uint64_t>(mbr.entries[chosen_slot].start_lba) * 512ULL;
+    } else {
+        console_write("WARNING: This will write a fresh MBR partition table on ");
+        console_write(target->info().name);
+        console_write_line(" and format Partition 1 as T:.");
+        console_write("Type YES to install: ");
+        char confirm[16]{};
+        console_read_line(confirm, sizeof(confirm));
+        if (!cstr_eq(confirm, "YES")) {
+            console_write_line("Installation cancelled.");
+            return;
+        }
+
+        if (partitions::init_blank_mbr(target, false) != partitions::Status::Ok) {
+            console_write_line("ERROR: Failed initializing MBR partition table.");
+            return;
+        }
+        const uint64_t part_sectors = target->info().block_count - partitions::kDefaultBootReserveSectors;
+        if (partitions::create_mbr_partition(target, 0, partitions::kTypeNtfsTristFs,
+                                             partitions::kDefaultBootReserveSectors, part_sectors, true) != partitions::Status::Ok) {
+            console_write_line("ERROR: Failed creating Partition 1.");
+            return;
+        }
+        install_offset_bytes = partitions::kDefaultBootReserveSectors * 512ULL;
     }
 
     if (!write_boot_sectors_to_disk(target)) {
@@ -302,10 +361,10 @@ void do_fresh_install(const DriveProbe probes[kMaxInstallTargets], size_t count)
         return;
     }
 
-    console_write_line("  [4/4] Formatting T: (TristFS @ LBA 512) and copying system files...");
+    console_write_line("  [4/4] Formatting T: (TristFS) and installing system files...");
     static fs::Volume inst_vol;
-    if (fs::format(&inst_vol, target, fs::kInstalledPartitionOffset) != fs::Status::Ok) {
-        console_write_line("ERROR: Failed formatting target drive.");
+    if (fs::format(&inst_vol, target, install_offset_bytes) != fs::Status::Ok) {
+        console_write_line("ERROR: Failed formatting target partition.");
         return;
     }
     populate_system_tree(&inst_vol);

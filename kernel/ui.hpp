@@ -18,7 +18,8 @@ enum class AppKind : uint8_t {
     Contacts,
     Backup,
     Calculator,
-    SystemUi
+    SystemUi,
+    DiskManager
 };
 
 // Launches tristexplorer.texe as the unified Desktop Shell, Taskbar,
@@ -37,5 +38,6 @@ void run_contacts_ui();
 void run_defender_ui();
 void run_taskmgr_ui();
 void run_systemui();
+void run_diskmgmt_ui();
 
 } // namespace trist::ui

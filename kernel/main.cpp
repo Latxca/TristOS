@@ -25,6 +25,7 @@
 #include "media.hpp"
 #include "net.hpp"
 #include "panic.hpp"
+#include "partitions.hpp"
 #include "pcb.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
@@ -364,6 +365,8 @@ static int32_t app_backup(const invoker::InvokeArgs*) { ui::run_backup_ui(); ret
 static int32_t app_calendar(const invoker::InvokeArgs*) { ui::run_calendar_ui(); return 0; }
 static int32_t app_contacts(const invoker::InvokeArgs*) { ui::run_contacts_ui(); return 0; }
 static int32_t app_taskmgr(const invoker::InvokeArgs*) { ui::run_taskmgr_ui(); return 0; }
+static int32_t app_diskmgmt(const invoker::InvokeArgs*) { ui::run_diskmgmt_ui(); return 0; }
+static int32_t app_diskpart(const invoker::InvokeArgs*) { partitions::run_diskpart_cli(); return 0; }
 static int32_t app_setup(const invoker::InvokeArgs*) { installer::run_setup_wizard(); return 0; }
 static int32_t app_defender(const invoker::InvokeArgs*) {
     services::defender_scan(&g_service_state);
@@ -414,6 +417,8 @@ static void setup_application_ui() {
     invoker::register_texe("calendar.texe", app_calendar);
     invoker::register_texe("contacts.texe", app_contacts);
     invoker::register_texe("taskmgr.texe", app_taskmgr);
+    invoker::register_texe("diskmgmt.texe", app_diskmgmt);
+    invoker::register_texe("diskpart.texe", app_diskpart);
     invoker::register_texe("setup.texe", app_setup);
     invoker::register_texe("defender.texe", app_defender);
 

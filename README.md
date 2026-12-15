@@ -11,7 +11,9 @@ See [`LICENSE`](LICENSE) for the complete terms.
 TristOS 4.0 adds real hardware/OS subsystems, an interactive desktop shell, a Lite Mode USB/DVD installer & upgrader, and automated Network Safety:
 
 - **Network Safety (Anti-DDoS & Anti-Worm Auto-Disconnect)**: Per-second packet/SYN/ICMP/UDP/ARP flood detection, port-sweep & SMB/exploit payload inspection, immediate `e1000` hardware link/RX/TX disconnect, `eventlogd` security alerts, and manual `NETSAFETY reconnect`.
-- **Lite Mode USB/DVD Installer & Updater (`setup.texe`)**: Booting from ISO/DVD/USB enters Lite Mode to fresh-install TristOS onto an internal HDD/SSD (MBR + Stage 2 + Kernel at LBA `0..400`, `T:` at LBA `512+`), upgrade existing installations while preserving `users.db` and `/Users/*`, or run a RAMDisk Live Desktop.
+- **Lite Mode USB/DVD Installer & Updater (`setup.texe`)**: Booting from ISO/DVD/USB enters Lite Mode to fresh-install TristOS onto an internal HDD/SSD, upgrade existing installations while preserving `users.db` and `/Users/*`, or run a RAMDisk Live Desktop.
+- **Real Disk Installation & Partition Management (`partitions.cpp`, `diskpart`, `diskmgmt.texe`, `setup.texe`)**: MBR partition creation, deletion, active-boot flagging, overlap/bounds checks, TristFS partition formatting, GPT partition inspection, and automatic/manual partitioning during HDD/SSD installation (preserving the MBR partition table at LBA 0 bytes `446..509`).
+- **ACPI BGRT & `tristosbootimg` Boot Splash**: Probes ACPI `BGRT` for an OEM firmware boot logo and falls back to `tristosbootimg` above an animated loading circle when no OEM logo is present.
 - **`tristexplorer.texe` Desktop, Taskbar, Window Manager & File Explorer**: Multi-window VGA TUI compositor with Start Menu, taskbar tabs, live `T:` file manager, and UIs for Control Panel, Task Manager, Event Viewer, Defender, Backup, Calendar, Contacts, Calculator, and System UI.
 - **36 Cooperative Background Services**: Including `clockd`, `netd`, `eventlogd`, `defenderd`, `indexerd`, `storaged`, `notifd`, `clipboardd`, `windowd`, and `sessiond`.
 - **x86-64 GDT/TSS, IDT, PIC/PIT 100 Hz, PMM, VM & Ring 3 `.texe` Syscalls (`int 0x80`)**.
@@ -185,7 +187,6 @@ TristOS 4.0 is a freestanding development release, not a production operating sy
 - Real USB, camera, microphone, audio, Wi-Fi, Bluetooth, and GPU drivers.
 - PPP negotiation for dial-up Internet and analog telegraph decoding.
 - Full PE executable loading and user-mode `.exe` compatibility.
-- Full TLS handshake/record processing, HTTP transport, HTML rendering, JavaScript engine, CSS layout, media codecs, PDF parsing, and persistent encrypted credential storage.
-- Real disk installation and partition management.
+- Full TLS handshake/record processing, full HTML/CSS layout engine, full JavaScript engine, and full hardware-accelerated media decode.
 
 The current code provides the interfaces, registries, safety boundaries, and interactive UI foundations for those services.
