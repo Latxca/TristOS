@@ -99,3 +99,4 @@ size_t trist_c_hex_format_line(uint64_t base_off, const uint8_t* row, size_t row
     out[p] = '\0';
     return p;
 }
+

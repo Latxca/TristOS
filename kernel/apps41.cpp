@@ -229,7 +229,7 @@ void run_music_app() {
             drivers::hda::set_volume(static_cast<uint8_t>(parse_u64(vbuf, 75)));
         } else if (eq_ci(line, "6")) {
             const bool cur_mic = devices::microphone_enabled();
-            devices::set_microphone_cutoff(cur_mic); // toggle
+            devices::set_microphone_cutoff(cur_mic);
             console_write_line(devices::microphone_enabled() ? "Microphone: ACTIVE" : "Microphone: PRIVACY CUTOFF ON");
         }
     }
