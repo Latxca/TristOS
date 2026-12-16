@@ -250,14 +250,21 @@ void ensure_system_entries(fs::Volume* vol) {
     }
 
     write_ring3_sysprobe(vol);
-    if (fs::FileRecord* cfg = fs::find_path(vol, "/TristOS/Config")) {
-        (void)cfg;
-        fs::FileHandle* ch = nullptr;
-        if (fs::open(vol, "/TristOS/Config/arrow.tcur",
-                     fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &ch) == fs::Status::Ok) {
-            size_t cw = 0;
-            (void)fs::write(vol, ch, sizeof(ui_assets::kArrowCursorTcur), ui_assets::kArrowCursorTcur, &cw);
-            (void)fs::close(vol, ch);
+    if (fs::find_path(vol, "/TristOS/Config") != nullptr) {
+        struct CursorAsset { const char* path; const uint8_t* data; size_t size; };
+        const CursorAsset kCursors[] = {
+            {"/TristOS/Config/arrow.tcur", ui_assets::kArrowCursorTcur, sizeof(ui_assets::kArrowCursorTcur)},
+            {"/TristOS/Config/hand.tcur",  ui_assets::kHandCursorTcur,  sizeof(ui_assets::kHandCursorTcur)},
+            {"/TristOS/Config/wait.tcur",  ui_assets::kWaitCursorTcur,  sizeof(ui_assets::kWaitCursorTcur)},
+        };
+        for (const auto& ca : kCursors) {
+            fs::FileHandle* ch = nullptr;
+            if (fs::open(vol, ca.path,
+                         fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &ch) == fs::Status::Ok) {
+                size_t cw = 0;
+                (void)fs::write(vol, ch, ca.size, ca.data, &cw);
+                (void)fs::close(vol, ch);
+            }
         }
     }
     // Ring 3 graphical + audio syscall demo (/Programs/hello_gfx.texe)

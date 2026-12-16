@@ -102,16 +102,37 @@ constexpr uint32_t kVgaRgb[16] = {
 };
 
 constexpr DesktopShortcut kDesktopShortcuts[] = {
-    {"Files",       ui_assets::k_icon_folder, 'E', false},
-    {"TristCmd",    ui_assets::k_icon_app,    'C', false},
-    {"Browser",     ui_assets::k_icon_app,    'W', false},
-    {"Trist Store", ui_assets::k_icon_store,  'O', false},
-    {"Games 4.1",   ui_assets::k_icon_game,   'M', false},
-    {"Ctrl Panel",  ui_assets::k_icon_app,    'P', false},
-    {"Defender",    ui_assets::k_icon_app,    'G', false},
-    {"Settings",    ui_assets::k_icon_app,    'S', false},
-    {"Install OS",  ui_assets::k_icon_logo,   'I', true},
+    {"Files",       ui_assets::k_icon_folder,   'E', false},
+    {"TristCmd",    ui_assets::k_icon_terminal, 'C', false},
+    {"Browser",     ui_assets::k_icon_browser,  'W', false},
+    {"TextEditor",  ui_assets::k_icon_editor,   'T', false},
+    {"Paint",       ui_assets::k_icon_paint,    'A', false},
+    {"Music",       ui_assets::k_icon_music,    'U', false},
+    {"Trist Store", ui_assets::k_icon_store,    'O', false},
+    {"Games 4.1",   ui_assets::k_icon_game,     'M', false},
+    {"Ctrl Panel",  ui_assets::k_icon_settings, 'P', false},
+    {"Defender",    ui_assets::k_icon_shield,   'G', false},
+    {"Clock/Timer", ui_assets::k_icon_clock,    'L', false},
+    {"Settings",    ui_assets::k_icon_settings, 'S', false},
+    {"Install OS",  ui_assets::k_icon_drive,    'I', true},
 };
+
+const uint32_t* icon_for_app(AppKind kind) {
+    switch (kind) {
+        case AppKind::FileExplorer: return ui_assets::k_icon_folder;
+        case AppKind::TaskManager:  return ui_assets::k_icon_terminal;
+        case AppKind::EventViewer:  return ui_assets::k_icon_shield;
+        case AppKind::Defender:     return ui_assets::k_icon_shield;
+        case AppKind::ControlPanel: return ui_assets::k_icon_settings;
+        case AppKind::Calendar:     return ui_assets::k_icon_clock;
+        case AppKind::Contacts:     return ui_assets::k_icon_app;
+        case AppKind::Backup:       return ui_assets::k_icon_drive;
+        case AppKind::Calculator:   return ui_assets::k_icon_app;
+        case AppKind::SystemUi:     return ui_assets::k_icon_paint;
+        case AppKind::DiskManager:  return ui_assets::k_icon_drive;
+        default:                    return ui_assets::k_icon_app;
+    }
+}
 constexpr int kTaskbarH = 38;
 constexpr int kTitleBarH = 28;
 
@@ -892,8 +913,9 @@ void render_desktop_gfx() {
     drivers::fb_console::fill_rect_px(0, half_h, W, desktop_h - half_h, bg_bot);
     drivers::fb_console::fill_rect_px(0, half_h - 1, W, 2, 0x1E6C80u);
 
+    drivers::fb_console::blit_argb_px(W - 288, 10, 32, 32, ui_assets::k_system_logo_32);
     drivers::fb_console::draw_text_px(
-        W - 248, 14,
+        W - 248, 18,
         installer::running_in_lite_mode() ? "TristOS 4.1 LITE (1366x768)" : "TristOS 4.1 Desktop",
         0xCBE6F5u, bg_top, true);
 
@@ -938,7 +960,8 @@ void render_desktop_gfx() {
             // Title bar
             const uint32_t tb_bg = is_active ? title_act_rgb : 0x3D4958u;
             drivers::fb_console::fill_rect_px(wx + 1, wy + 1, ww - 2, kTitleBarH, tb_bg);
-            drivers::fb_console::draw_text_px(wx + 10, wy + 6, win.title, 0xFFFFFFu, tb_bg, true);
+            drivers::fb_console::blit_argb_px(wx + 8, wy + 6, 16, 16, icon_for_app(win.kind));
+            drivers::fb_console::draw_text_px(wx + 30, wy + 6, win.title, 0xFFFFFFu, tb_bg, true);
 
             // Clickable Minimize [_] and Close [X] buttons
             const int min_x = wx + ww - 54;
@@ -982,8 +1005,9 @@ void render_desktop_gfx() {
         drivers::fb_console::fill_rect_px(sx, sy, sw, sh, 0xDDE3ECu);
         drivers::fb_console::draw_rect_outline_px(sx, sy, sw, sh, 0x22569Au);
         drivers::fb_console::fill_rect_px(sx + 1, sy + 1, sw - 2, 28, 0x17569Eu);
+        drivers::fb_console::blit_argb_px(sx + 8, sy + 7, 16, 16, ui_assets::k_icon_logo);
         drivers::fb_console::draw_text_px(
-            sx + 12, sy + 6,
+            sx + 30, sy + 6,
             (g_start_page == 0) ? "TristOS 4.1 Start Menu" : "TristOS 4.1 Apps (Page 2)",
             0xFFFFFFu, 0, true);
 
@@ -1691,10 +1715,14 @@ bool handle_mouse_desktop() {
                 case 'E': open_app_window(AppKind::FileExplorer); break;
                 case 'C': leave_gui_for_prompt(); shell::run(); break;
                 case 'W': run_external_texe_from_gui("webbrowser.texe"); break;
+                case 'T': run_external_texe_from_gui("texteditor.texe"); break;
+                case 'A': run_external_texe_from_gui("paint.texe"); break;
+                case 'U': run_external_texe_from_gui("music.texe"); break;
                 case 'O': run_external_texe_from_gui("store.texe"); break;
                 case 'M': run_external_texe_from_gui("games.texe"); break;
                 case 'P': open_app_window(AppKind::ControlPanel); break;
                 case 'G': open_app_window(AppKind::Defender); break;
+                case 'L': run_external_texe_from_gui("clockapp.texe"); break;
                 case 'S': run_external_texe_from_gui("settings.texe"); break;
                 case 'I': run_external_texe_from_gui("setup.texe"); break;
             }
@@ -1791,6 +1819,12 @@ void run_tristexplorer_shell() {
             run_external_texe_from_gui("webbrowser.texe");
         } else if (ch == 'T') {
             run_external_texe_from_gui("texteditor.texe");
+        } else if (ch == 'A') {
+            run_external_texe_from_gui("paint.texe");
+        } else if (ch == 'U') {
+            run_external_texe_from_gui("music.texe");
+        } else if (ch == 'L') {
+            run_external_texe_from_gui("clockapp.texe");
         } else if (ch == 'K') {
             open_app_window(AppKind::Calculator);
         } else if (ch == 'P') {
