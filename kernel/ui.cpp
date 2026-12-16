@@ -7,10 +7,15 @@
 #include "audio.hpp"
 #include "certs.hpp"
 #include "clock.hpp"
+#include "cursor.hpp"
 #include "devices.hpp"
 #include "drivers/fb_console.hpp"
 #include "drivers/keyboard.hpp"
+#include "drivers/mouse.hpp"
+#include "drivers/power.hpp"
+#include "drivers/rtl8822be.hpp"
 #include "drivers/serial.hpp"
+#include "drivers/xhci.hpp"
 #include "fs.hpp"
 #include "hardware.hpp"
 #include "installer.hpp"
@@ -26,6 +31,7 @@
 #include "settings.hpp"
 #include "shell.hpp"
 #include "storage.hpp"
+#include "ui_assets.hpp"
 #include "users.hpp"
 #include "version.hpp"
 
@@ -48,6 +54,8 @@ struct Window {
     int y = 2;
     int w = 60;
     int h = 19;
+    int px_x = -1;
+    int px_y = -1;
     int selected = 0;
     int scroll = 0;
     char cwd[fs::kMaxPathLen] = "/";
@@ -60,6 +68,13 @@ struct ContactEntry {
     char email[32];
 };
 
+struct DesktopShortcut {
+    const char* label;
+    const uint32_t* icon;
+    char key;
+    bool lite_only;
+};
+
 Window g_windows[kMaxWindows]{};
 int g_active_win = -1;
 bool g_start_menu_open = false;
@@ -68,6 +83,37 @@ int g_start_page = 0;
 bool g_desktop_running = false;
 ContactEntry g_contacts[kMaxContacts]{};
 bool g_contacts_loaded = false;
+
+bool g_gfx_compositing = false;
+const Window* g_gfx_win = nullptr;
+int g_gfx_cell_w = 14;
+int g_gfx_cell_h = 26;
+int g_drag_win = -1;
+int g_drag_off_x = 0;
+int g_drag_off_y = 0;
+cursor::CursorImage g_tcur_arrow{};
+bool g_tcur_loaded = false;
+
+constexpr uint32_t kVgaRgb[16] = {
+    0x000000u, 0x0000AAu, 0x00AA00u, 0x00AAAAu,
+    0xAA0000u, 0xAA00AAu, 0xAA5500u, 0xC8CCD4u,
+    0x555555u, 0x5555FFu, 0x55FF55u, 0x55FFFFu,
+    0xFF5555u, 0xFF55FFu, 0xFFFF55u, 0xFFFFFFu
+};
+
+constexpr DesktopShortcut kDesktopShortcuts[] = {
+    {"Files",       ui_assets::k_icon_folder, 'E', false},
+    {"TristCmd",    ui_assets::k_icon_app,    'C', false},
+    {"Browser",     ui_assets::k_icon_app,    'W', false},
+    {"Trist Store", ui_assets::k_icon_store,  'O', false},
+    {"Games 4.1",   ui_assets::k_icon_game,   'M', false},
+    {"Ctrl Panel",  ui_assets::k_icon_app,    'P', false},
+    {"Defender",    ui_assets::k_icon_app,    'G', false},
+    {"Settings",    ui_assets::k_icon_app,    'S', false},
+    {"Install OS",  ui_assets::k_icon_logo,   'I', true},
+};
+constexpr int kTaskbarH = 38;
+constexpr int kTitleBarH = 28;
 
 size_t cstr_len(const char* s) {
     size_t n = 0;
@@ -93,6 +139,25 @@ bool cstr_eq(const char* a, const char* b) {
 }
 
 void put_cell(int x, int y, char ch, uint8_t attr) {
+    if (g_gfx_compositing && g_gfx_win != nullptr && drivers::fb_console::is_active()) {
+        if (x <= g_gfx_win->x || x >= g_gfx_win->x + g_gfx_win->w - 1 ||
+            y <= g_gfx_win->y || y >= g_gfx_win->y + g_gfx_win->h - 1) {
+            return;
+        }
+        const int gx = g_gfx_win->px_x + (x - g_gfx_win->x) * g_gfx_cell_w;
+        const int gy = g_gfx_win->px_y + kTitleBarH + 4 + (y - (g_gfx_win->y + 1)) * g_gfx_cell_h;
+        const uint32_t bg = kVgaRgb[(attr >> 4) & 0x0Fu];
+        const uint32_t fg = kVgaRgb[attr & 0x0Fu];
+        drivers::fb_console::fill_rect_px(gx, gy, g_gfx_cell_w, g_gfx_cell_h, bg);
+        if (ch != ' ' && ch != '\0') {
+            char tmp[2] = {ch, '\0'};
+            drivers::fb_console::draw_text_px(
+                gx + (g_gfx_cell_w - 8) / 2,
+                gy + (g_gfx_cell_h - 16) / 2,
+                tmp, fg, bg, true);
+        }
+        return;
+    }
     if (x < 0 || x >= kScreenW || y < 0 || y >= kScreenH) return;
     g_vga[y * kScreenW + x] = static_cast<uint16_t>((static_cast<uint16_t>(attr) << 8) | static_cast<uint8_t>(ch));
     if (drivers::fb_console::is_active()) {
@@ -228,16 +293,21 @@ void save_contacts() {
 }
 
 bool read_key_nonblock(char& out_ch) {
+    drivers::xhci::poll_hid();
     if (drivers::keyboard().poll_char(out_ch)) return true;
     if (drivers::serial::try_read_char(out_ch)) return true;
     return false;
 }
 
 void leave_gui_for_prompt() {
+    g_gfx_compositing = false;
+    g_gfx_win = nullptr;
     console_init();
 }
 
 void prompt_line_modal(const char* prompt, char* out_buf, uint32_t cap) {
+    g_gfx_compositing = false;
+    g_gfx_win = nullptr;
     draw_box(12, 10, 56, 5, 0x1F, " Input ", 0x30, false);
     draw_text(14, 12, prompt, 0x1F, 52);
     // Use VGA row 13 col 14 visually via simple inline reader
@@ -643,7 +713,372 @@ void render_window_contents(Window& win, uint8_t body_attr) {
 
 // ---------- Desktop, Start Menu & Taskbar Compositor ----------
 
+const char* const* start_menu_items(int page) {
+    static constexpr const char* kStartPage0[] = {
+        "File Explorer (tristexplorer)",
+        "Command Prompt (tristcmd)",
+        "Web Browser (webbrowser)",
+        "Text Editor (texteditor)",
+        "Calculator (calculator)",
+        "Control Panel (controlpanel)",
+        "Task Manager & Services",
+        "Event Viewer (eventviewer)",
+        "Trist Defender (defender)",
+        "Backup & Restore (backup)",
+        "Calendar & Contacts",
+        "Certificate Manager (certmgr)",
+        "Settings (settings.texe)",
+        "Install / Update TristOS",
+        "More Apps 4.1 -> (Page 2)",
+        "Shut Down / Lock -> (Page 2)"
+    };
+    static constexpr const char* kStartPage1[] = {
+        "<- Back to Main Menu (Page 1)",
+        "Paint Studio (paint.texe)",
+        "Device Manager (devmgr.texe)",
+        "Music & Audio (music.texe)",
+        "Hex & Sector Edit (hexedit)",
+        "Network Suite (nettools.texe)",
+        "Hash & Base64 (hashutil.texe)",
+        "Clock & Timer (clockapp.texe)",
+        "Arcade Games (games.texe)",
+        "Trist Store (store.texe)",
+        "OTA Updates (otaupdate.texe)",
+        "Disk Manager (diskmgmt.texe)",
+        "Lock Workstation (locksystem)",
+        "Shut Down TristOS",
+        " ",
+        " "
+    };
+    return (page == 0) ? kStartPage0 : kStartPage1;
+}
+
+void ensure_gfx_cursor_loaded() {
+    if (g_tcur_loaded) return;
+    g_tcur_loaded = cursor::parse_buffer(
+        ui_assets::kArrowCursorTcur,
+        sizeof(ui_assets::kArrowCursorTcur),
+        &g_tcur_arrow);
+}
+
+void gfx_update_cell_metrics(int W, int H) {
+    if (W >= 1200 && H >= 700) {
+        g_gfx_cell_w = 14;
+        g_gfx_cell_h = 24;
+    } else {
+        g_gfx_cell_w = 10;
+        g_gfx_cell_h = 20;
+    }
+}
+
+int win_px_w(const Window& win) { return win.w * g_gfx_cell_w; }
+int win_px_h(const Window& win) { return kTitleBarH + 8 + (win.h - 2) * g_gfx_cell_h; }
+
+void ensure_win_px_coords(Window& win, int slot, int W, int H) {
+    if (win.px_x < 0 || win.px_y < 0) {
+        win.px_x = 176 + (slot % 4) * 32;
+        win.px_y = 24 + (slot % 4) * 28;
+    }
+    const int ww = win_px_w(win);
+    const int wh = win_px_h(win);
+    if (win.px_x + ww > W - 8) win.px_x = (W > ww + 12) ? (W - ww - 12) : 8;
+    if (win.px_y + wh > H - kTaskbarH - 4) {
+        win.px_y = (H > wh + kTaskbarH + 8) ? (H - kTaskbarH - wh - 8) : 8;
+    }
+    if (win.px_x < 0) win.px_x = 0;
+    if (win.px_y < 0) win.px_y = 0;
+}
+
+bool point_in_rect(int x, int y, int rx, int ry, int rw, int rh) {
+    return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+void shortcut_rect(size_t vis_idx, int H, int& ox, int& oy, int& ow, int& oh) {
+    constexpr int kColW = 142;
+    constexpr int kItemW = 132;
+    constexpr int kItemH = 54;
+    constexpr int kStrideY = 62;
+    int per_col = (H - kTaskbarH - 28) / kStrideY;
+    if (per_col < 1) per_col = 1;
+    const int col = static_cast<int>(vis_idx) / per_col;
+    const int row = static_cast<int>(vis_idx) % per_col;
+    ox = 16 + col * kColW;
+    oy = 18 + row * kStrideY;
+    ow = kItemW;
+    oh = kItemH;
+}
+
+void start_menu_rect(int H, int& ox, int& oy, int& ow, int& oh, int& row_h) {
+    row_h = (H >= 700) ? 25 : 20;
+    ow = 336;
+    oh = 34 + 16 * row_h + 8;
+    ox = 6;
+    oy = H - kTaskbarH - oh - 4;
+    if (oy < 4) oy = 4;
+}
+
+void format_two_digits(uint8_t val, char out[3]) {
+    out[0] = static_cast<char>('0' + ((val / 10) % 10));
+    out[1] = static_cast<char>('0' + (val % 10));
+    out[2] = '\0';
+}
+
+bool is_hovering_clickable(int mx, int my, int W, int H) {
+    if (point_in_rect(mx, my, 6, H - kTaskbarH + 4, 96, 30)) return true;
+
+    int tx = 110;
+    for (int i = 0; i < static_cast<int>(kMaxWindows) && tx + 114 < W - 260; ++i) {
+        if (!g_windows[i].open) continue;
+        if (point_in_rect(mx, my, tx, H - kTaskbarH + 4, 114, 30)) return true;
+        tx += 120;
+    }
+
+    if (g_start_menu_open) {
+        int sx, sy, sw, sh, rh;
+        start_menu_rect(H, sx, sy, sw, sh, rh);
+        if (point_in_rect(mx, my, sx, sy, sw, sh)) return true;
+    }
+
+    for (int i = static_cast<int>(kMaxWindows) - 1; i >= 0; --i) {
+        if (!g_windows[i].open || g_windows[i].minimized) continue;
+        const int ww = win_px_w(g_windows[i]);
+        const int wh = win_px_h(g_windows[i]);
+        if (point_in_rect(mx, my, g_windows[i].px_x, g_windows[i].px_y, ww, wh)) {
+            if (point_in_rect(mx, my, g_windows[i].px_x, g_windows[i].px_y, ww, kTitleBarH)) return true;
+            return false;
+        }
+    }
+
+    const bool lite = installer::running_in_lite_mode();
+    size_t vis = 0;
+    for (size_t i = 0; i < sizeof(kDesktopShortcuts) / sizeof(kDesktopShortcuts[0]); ++i) {
+        if (kDesktopShortcuts[i].lite_only && !lite) continue;
+        int ix, iy, iw, ih;
+        shortcut_rect(vis++, H, ix, iy, iw, ih);
+        if (point_in_rect(mx, my, ix, iy, iw, ih)) return true;
+    }
+    return false;
+}
+
+void render_desktop_gfx() {
+    const int W = static_cast<int>(drivers::fb_console::width_px());
+    const int H = static_cast<int>(drivers::fb_console::height_px());
+    gfx_update_cell_metrics(W, H);
+    ensure_gfx_cursor_loaded();
+
+    auto* sec = trist::security_state();
+    const services::DesktopTheme theme = sec ? sec->theme : services::DesktopTheme::ClassicTeal;
+    const uint8_t win_attr = services::theme_window_attr(theme);
+    const uint32_t win_bg_rgb = kVgaRgb[(win_attr >> 4) & 0x0Fu];
+
+    uint32_t bg_top = 0x0B4F5Cu;
+    uint32_t bg_bot = 0x072F3Bu;
+    uint32_t title_act_rgb = 0x165BA8u;
+    switch (theme) {
+        case services::DesktopTheme::ClassicTeal:   bg_top = 0x0D5966u; bg_bot = 0x072E3Au; title_act_rgb = 0x165BA8u; break;
+        case services::DesktopTheme::MidnightBlue:  bg_top = 0x10284Au; bg_bot = 0x09162Cu; title_act_rgb = 0x2563C8u; break;
+        case services::DesktopTheme::SlateDark:     bg_top = 0x232933u; bg_bot = 0x151920u; title_act_rgb = 0x3D5270u; break;
+        case services::DesktopTheme::EmeraldMatrix: bg_top = 0x0A3D28u; bg_bot = 0x052216u; title_act_rgb = 0x16784Au; break;
+    }
+
+    const auto& ms = drivers::mouse().state();
+
+    drivers::fb_console::begin_frame();
+
+    // 1. Desktop Wallpaper (two-tone gradient bands + crisp header pill)
+    const int desktop_h = H - kTaskbarH;
+    const int half_h = desktop_h / 2;
+    drivers::fb_console::fill_rect_px(0, 0, W, half_h, bg_top);
+    drivers::fb_console::fill_rect_px(0, half_h, W, desktop_h - half_h, bg_bot);
+    drivers::fb_console::fill_rect_px(0, half_h - 1, W, 2, 0x1E6C80u);
+
+    drivers::fb_console::draw_text_px(
+        W - 248, 14,
+        installer::running_in_lite_mode() ? "TristOS 4.1 LITE (1366x768)" : "TristOS 4.1 Desktop",
+        0xCBE6F5u, bg_top, true);
+
+    // 2. Desktop Shortcut Icons with real ARGB bitmaps
+    const bool lite = installer::running_in_lite_mode();
+    size_t vis = 0;
+    for (size_t i = 0; i < sizeof(kDesktopShortcuts) / sizeof(kDesktopShortcuts[0]); ++i) {
+        const auto& sc = kDesktopShortcuts[i];
+        if (sc.lite_only && !lite) continue;
+        int ix, iy, iw, ih;
+        shortcut_rect(vis++, H, ix, iy, iw, ih);
+        const bool hovered = point_in_rect(ms.x, ms.y, ix, iy, iw, ih);
+        if (hovered) {
+            drivers::fb_console::fill_rect_px(ix, iy, iw, ih, 0x185570u);
+            drivers::fb_console::draw_rect_outline_px(ix, iy, iw, ih, 0x5EC8F2u);
+        }
+        drivers::fb_console::blit_argb_px(ix + 10, iy + 8, 16, 16, sc.icon);
+        drivers::fb_console::draw_text_px(ix + 32, iy + 8, sc.label, 0xF5F8FCu, 0, true);
+        char hint[8] = {'[', sc.key, ']', '\0'};
+        drivers::fb_console::draw_text_px(ix + 32, iy + 28, hint, 0x9FD2E8u, 0, true);
+    }
+
+    // 3. Open Pixel Windows (inactive first, active on top)
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < static_cast<int>(kMaxWindows); ++i) {
+            if (!g_windows[i].open || g_windows[i].minimized) continue;
+            const bool is_active = (i == g_active_win);
+            if ((pass == 0 && is_active) || (pass == 1 && !is_active)) continue;
+
+            Window& win = g_windows[i];
+            ensure_win_px_coords(win, i, W, H);
+            const int wx = win.px_x;
+            const int wy = win.px_y;
+            const int ww = win_px_w(win);
+            const int wh = win_px_h(win);
+
+            // Drop shadow & frame
+            drivers::fb_console::fill_rect_px(wx + 6, wy + 6, ww, wh, 0x061018u);
+            drivers::fb_console::fill_rect_px(wx, wy, ww, wh, win_bg_rgb);
+            drivers::fb_console::draw_rect_outline_px(wx, wy, ww, wh, is_active ? 0x4EA3F1u : 0x506275u);
+
+            // Title bar
+            const uint32_t tb_bg = is_active ? title_act_rgb : 0x3D4958u;
+            drivers::fb_console::fill_rect_px(wx + 1, wy + 1, ww - 2, kTitleBarH, tb_bg);
+            drivers::fb_console::draw_text_px(wx + 10, wy + 6, win.title, 0xFFFFFFu, tb_bg, true);
+
+            // Clickable Minimize [_] and Close [X] buttons
+            const int min_x = wx + ww - 54;
+            const int cls_x = wx + ww - 28;
+            const int btn_y = wy + 4;
+            const bool hov_min = point_in_rect(ms.x, ms.y, min_x, btn_y, 22, 20);
+            const bool hov_cls = point_in_rect(ms.x, ms.y, cls_x, btn_y, 22, 20);
+            drivers::fb_console::fill_rect_px(min_x, btn_y, 22, 20, hov_min ? 0x5C84B8u : 0x3A5880u);
+            drivers::fb_console::draw_rect_outline_px(min_x, btn_y, 22, 20, 0xA8C8EAu);
+            drivers::fb_console::draw_text_px(min_x + 7, btn_y + 2, "_", 0xFFFFFFu, 0, true);
+
+            drivers::fb_console::fill_rect_px(cls_x, btn_y, 22, 20, hov_cls ? 0xE84C4Cu : 0xB83232u);
+            drivers::fb_console::draw_rect_outline_px(cls_x, btn_y, 22, 20, 0xF5B8B8u);
+            drivers::fb_console::draw_text_px(cls_x + 7, btn_y + 2, "X", 0xFFFFFFu, 0, true);
+
+            // Client Area routed through pixel-mode put_cell()
+            g_gfx_win = &win;
+            g_gfx_compositing = true;
+            render_window_contents(win, win_attr);
+            g_gfx_compositing = false;
+            g_gfx_win = nullptr;
+        }
+    }
+
+    // 4. Desktop notification toast (notifd)
+    if (services::has_notification()) {
+        const int tx = W - 360;
+        const int ty = H - kTaskbarH - 76;
+        drivers::fb_console::fill_rect_px(tx + 4, ty + 4, 344, 64, 0x061018u);
+        drivers::fb_console::fill_rect_px(tx, ty, 344, 64, 0x16385Eu);
+        drivers::fb_console::draw_rect_outline_px(tx, ty, 344, 64, 0x62B6F5u);
+        drivers::fb_console::draw_text_px(tx + 12, ty + 10, services::notification_title(), 0xFFE870u, 0, true);
+        drivers::fb_console::draw_text_px(tx + 12, ty + 34, services::notification_body(), 0xFFFFFFu, 0, true);
+    }
+
+    // 5. Pixel Start Menu popup
+    if (g_start_menu_open) {
+        int sx, sy, sw, sh, rh;
+        start_menu_rect(H, sx, sy, sw, sh, rh);
+        drivers::fb_console::fill_rect_px(sx + 6, sy + 6, sw, sh, 0x061018u);
+        drivers::fb_console::fill_rect_px(sx, sy, sw, sh, 0xDDE3ECu);
+        drivers::fb_console::draw_rect_outline_px(sx, sy, sw, sh, 0x22569Au);
+        drivers::fb_console::fill_rect_px(sx + 1, sy + 1, sw - 2, 28, 0x17569Eu);
+        drivers::fb_console::draw_text_px(
+            sx + 12, sy + 6,
+            (g_start_page == 0) ? "TristOS 4.1 Start Menu" : "TristOS 4.1 Apps (Page 2)",
+            0xFFFFFFu, 0, true);
+
+        const char* const* items = start_menu_items(g_start_page);
+        for (int i = 0; i < 16; ++i) {
+            const int ry = sy + 32 + i * rh;
+            const bool hovered = point_in_rect(ms.x, ms.y, sx + 4, ry, sw - 8, rh);
+            const bool sel = (i == g_start_sel) || hovered;
+            const uint32_t rbg = sel ? 0x1C65B8u : 0xDDE3ECu;
+            const uint32_t rfg = sel ? 0xFFFFFFu : 0x141A24u;
+            drivers::fb_console::fill_rect_px(sx + 4, ry, sw - 8, rh - 1, rbg);
+            drivers::fb_console::draw_text_px(sx + 12, ry + (rh - 16) / 2, items[i], rfg, rbg, true);
+        }
+    }
+
+    // 6. Taskbar (bottom kTaskbarH pixels owned by tristexplorer.texe)
+    const int tby = H - kTaskbarH;
+    drivers::fb_console::fill_rect_px(0, tby, W, kTaskbarH, 0x132438u);
+    drivers::fb_console::fill_rect_px(0, tby, W, 2, 0x3D628Au);
+
+    // Start button
+    const uint32_t start_bg = g_start_menu_open ? 0x2A8A50u : 0x1F6C42u;
+    drivers::fb_console::fill_rect_px(6, tby + 4, 96, 30, start_bg);
+    drivers::fb_console::draw_rect_outline_px(6, tby + 4, 96, 30, 0x5AD08Au);
+    drivers::fb_console::blit_argb_px(13, tby + 11, 16, 16, ui_assets::k_icon_logo);
+    drivers::fb_console::draw_text_px(36, tby + 11, "Start", 0xFFFFFFu, start_bg, true);
+
+    // Open window tabs
+    int tab_x = 110;
+    for (int i = 0; i < static_cast<int>(kMaxWindows) && tab_x + 114 < W - 260; ++i) {
+        if (!g_windows[i].open) continue;
+        const bool active = (i == g_active_win && !g_windows[i].minimized);
+        const uint32_t tab_bg = active ? 0x2B72BEu : (g_windows[i].minimized ? 0x203042u : 0x1B3E64u);
+        drivers::fb_console::fill_rect_px(tab_x, tby + 4, 114, 30, tab_bg);
+        drivers::fb_console::draw_rect_outline_px(tab_x, tby + 4, 114, 30, active ? 0x76BFFFu : 0x3C638Cu);
+        drivers::fb_console::draw_text_px(tab_x + 8, tby + 11, short_tab_for(g_windows[i].kind), 0xFFFFFFu, tab_bg, true);
+        tab_x += 120;
+    }
+
+    // System tray: Network / Safety + Battery + RTC Clock
+    const int tray_net_x = W - 256;
+    if (net::safety_status().tripped_disconnected) {
+        drivers::fb_console::fill_rect_px(tray_net_x, tby + 6, 68, 26, 0xB82828u);
+        drivers::fb_console::draw_text_px(tray_net_x + 12, tby + 11, "CUT!", 0xFFFFFFu, 0, true);
+    } else {
+        const bool link = (net::is_initialized() && net::config().link_up) || drivers::rtl8822be::state().link_up;
+        drivers::fb_console::blit_argb_px(tray_net_x + 2, tby + 11, 16, 16, ui_assets::k_icon_wifi);
+        drivers::fb_console::draw_text_px(tray_net_x + 22, tby + 11, link ? "WIFI" : "OFF", link ? 0x7AF2A4u : 0xF5C86Cu, 0, true);
+    }
+
+    const int tray_bat_x = W - 178;
+    const auto& pwr = drivers::power::status();
+    drivers::fb_console::blit_argb_px(tray_bat_x, tby + 11, 16, 16, ui_assets::k_icon_battery);
+    char bat_buf[12]{};
+    uint8_t pct = pwr.charge_percent;
+    if (pct > 100) pct = 100;
+    size_t bi = 0;
+    if (pct == 100) {
+        bat_buf[bi++] = '1'; bat_buf[bi++] = '0'; bat_buf[bi++] = '0';
+    } else if (pct >= 10) {
+        bat_buf[bi++] = static_cast<char>('0' + (pct / 10));
+        bat_buf[bi++] = static_cast<char>('0' + (pct % 10));
+    } else {
+        bat_buf[bi++] = static_cast<char>('0' + pct);
+    }
+    bat_buf[bi++] = '%';
+    if (pwr.ac_online) { bat_buf[bi++] = '+'; }
+    bat_buf[bi] = '\0';
+    drivers::fb_console::draw_text_px(tray_bat_x + 20, tby + 11, bat_buf, pwr.ac_online ? 0x9EE8FFu : 0xFFE27Au, 0, true);
+
+    const int tray_clk_x = W - 88;
+    const auto& dt = clock::now();
+    char hh[3], mm[3], ss[3], clk[10];
+    format_two_digits(dt.hour, hh);
+    format_two_digits(dt.minute, mm);
+    format_two_digits(dt.second, ss);
+    clk[0] = hh[0]; clk[1] = hh[1]; clk[2] = ':';
+    clk[3] = mm[0]; clk[4] = mm[1]; clk[5] = ':';
+    clk[6] = ss[0]; clk[7] = ss[1]; clk[8] = '\0';
+    drivers::fb_console::draw_text_px(tray_clk_x, tby + 11, clk, 0xF2F7FCu, 0, true);
+
+    // 7. Hardware/TCUR Mouse Pointer Overlay (drawn last)
+    const uint32_t* cur_px = is_hovering_clickable(ms.x, ms.y, W, H)
+        ? ui_assets::k_cursor_hand
+        : (g_tcur_loaded ? g_tcur_arrow.pixels : ui_assets::k_cursor_arrow);
+    drivers::fb_console::blit_argb_px(ms.x, ms.y, 16, 16, cur_px);
+
+    drivers::fb_console::present();
+}
+
 void render_desktop() {
+    if (drivers::fb_console::is_active()) {
+        render_desktop_gfx();
+        return;
+    }
     auto* sec = trist::security_state();
     const services::DesktopTheme theme = sec ? sec->theme : services::DesktopTheme::ClassicTeal;
     const uint8_t desk_attr = services::theme_desktop_attr(theme);
@@ -689,43 +1124,7 @@ void render_desktop() {
 
     // 5. Start Menu popup if open (2 pages supporting all TristOS 4.1 apps)
     if (g_start_menu_open) {
-        static constexpr const char* kStartPage0[] = {
-            "File Explorer (tristexplorer)",
-            "Command Prompt (tristcmd)",
-            "Web Browser (webbrowser)",
-            "Text Editor (texteditor)",
-            "Calculator (calculator)",
-            "Control Panel (controlpanel)",
-            "Task Manager & Services",
-            "Event Viewer (eventviewer)",
-            "Trist Defender (defender)",
-            "Backup & Restore (backup)",
-            "Calendar & Contacts",
-            "Certificate Manager (certmgr)",
-            "Settings (settings.texe)",
-            "Install / Update TristOS",
-            "More Apps 4.1 -> (Page 2)",
-            "Shut Down / Lock -> (Page 2)"
-        };
-        static constexpr const char* kStartPage1[] = {
-            "<- Back to Main Menu (Page 1)",
-            "Paint Studio (paint.texe)",
-            "Device Manager (devmgr.texe)",
-            "Music & Audio (music.texe)",
-            "Hex & Sector Edit (hexedit)",
-            "Network Suite (nettools.texe)",
-            "Hash & Base64 (hashutil.texe)",
-            "Clock & Timer (clockapp.texe)",
-            "Arcade Games (games.texe)",
-            "Trist Store (store.texe)",
-            "OTA Updates (otaupdate.texe)",
-            "Disk Manager (diskmgmt.texe)",
-            "Lock Workstation (locksystem)",
-            "Shut Down TristOS",
-            " ",
-            " "
-        };
-        const char* const* items = (g_start_page == 0) ? kStartPage0 : kStartPage1;
+        const char* const* items = start_menu_items(g_start_page);
         draw_box(0, 6, 33, 18, 0x70, (g_start_page == 0) ? " TristOS 4.1 Start " : " TristOS 4.1 Apps (Pg 2) ", 0x1F, false);
         for (int i = 0; i < 16; ++i) {
             const uint8_t attr = (i == g_start_sel) ? 0x1F : 0x70;
@@ -1149,9 +1548,160 @@ void open_app_window(AppKind kind) {
     win.y = 1 + (slot % 4);
     win.w = 60 - (slot % 4) * 2;
     win.h = 19;
+    win.px_x = 176 + (slot % 4) * 32;
+    win.px_y = 24 + (slot % 4) * 28;
     cstr_copy(win.cwd, sizeof(win.cwd), "/");
     g_active_win = slot;
     services::log_event("windowd", services::EventSeverity::Info, win.title);
+}
+
+bool handle_mouse_desktop() {
+    if (!drivers::fb_console::is_active()) return false;
+
+    const int W = static_cast<int>(drivers::fb_console::width_px());
+    const int H = static_cast<int>(drivers::fb_console::height_px());
+    const auto& ms = drivers::mouse().state();
+    bool changed = false;
+
+    // Ongoing window drag via mouse hold
+    if (g_drag_win >= 0) {
+        if (ms.left_down && g_windows[g_drag_win].open && !g_windows[g_drag_win].minimized) {
+            int nx = ms.x - g_drag_off_x;
+            int ny = ms.y - g_drag_off_y;
+            if (nx < 0) nx = 0;
+            if (ny < 0) ny = 0;
+            if (nx > W - 120) nx = (W > 120) ? (W - 120) : 0;
+            if (ny > H - kTaskbarH - kTitleBarH) ny = (H > kTaskbarH + kTitleBarH) ? (H - kTaskbarH - kTitleBarH) : 0;
+            if (nx != g_windows[g_drag_win].px_x || ny != g_windows[g_drag_win].px_y) {
+                g_windows[g_drag_win].px_x = nx;
+                g_windows[g_drag_win].px_y = ny;
+                changed = true;
+            }
+        } else {
+            g_drag_win = -1;
+        }
+    }
+
+    if (!drivers::mouse().consume_left_click()) {
+        return changed;
+    }
+
+    // 1. Taskbar Start Button & Window Tabs
+    const int tby = H - kTaskbarH;
+    if (point_in_rect(ms.x, ms.y, 6, tby + 4, 96, 30)) {
+        g_start_menu_open = !g_start_menu_open;
+        g_start_sel = 0;
+        return true;
+    }
+
+    int tab_x = 110;
+    for (int i = 0; i < static_cast<int>(kMaxWindows) && tab_x + 114 < W - 260; ++i) {
+        if (!g_windows[i].open) continue;
+        if (point_in_rect(ms.x, ms.y, tab_x, tby + 4, 114, 30)) {
+            if (i == g_active_win && !g_windows[i].minimized) {
+                g_windows[i].minimized = true;
+            } else {
+                g_windows[i].minimized = false;
+                g_active_win = i;
+            }
+            g_start_menu_open = false;
+            return true;
+        }
+        tab_x += 120;
+    }
+
+    // 2. Open Start Menu items
+    if (g_start_menu_open) {
+        int sx, sy, sw, sh, rh;
+        start_menu_rect(H, sx, sy, sw, sh, rh);
+        if (point_in_rect(ms.x, ms.y, sx, sy, sw, sh)) {
+            const int row = (ms.y - (sy + 32)) / rh;
+            if (row >= 0 && row < 16) {
+                g_start_sel = row;
+                execute_start_menu_item(row);
+                return true;
+            }
+            return true;
+        }
+        g_start_menu_open = false;
+        changed = true;
+    }
+
+    // 3. Windows top-down (active window first)
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = static_cast<int>(kMaxWindows) - 1; i >= 0; --i) {
+            if (!g_windows[i].open || g_windows[i].minimized) continue;
+            if ((pass == 0 && i != g_active_win) || (pass == 1 && i == g_active_win)) continue;
+            Window& win = g_windows[i];
+            const int ww = win_px_w(win);
+            const int wh = win_px_h(win);
+            if (!point_in_rect(ms.x, ms.y, win.px_x, win.px_y, ww, wh)) continue;
+
+            g_active_win = i;
+            // Minimize button [_]
+            if (point_in_rect(ms.x, ms.y, win.px_x + ww - 54, win.px_y + 4, 22, 20)) {
+                win.minimized = true;
+                return true;
+            }
+            // Close button [X]
+            if (point_in_rect(ms.x, ms.y, win.px_x + ww - 28, win.px_y + 4, 22, 20)) {
+                win.open = false;
+                if (g_drag_win == i) g_drag_win = -1;
+                g_active_win = -1;
+                focus_next_window();
+                return true;
+            }
+            // Title bar drag start
+            if (point_in_rect(ms.x, ms.y, win.px_x, win.px_y, ww, kTitleBarH)) {
+                g_drag_win = i;
+                g_drag_off_x = ms.x - win.px_x;
+                g_drag_off_y = ms.y - win.px_y;
+                return true;
+            }
+            // Click row inside File Explorer list
+            if (win.kind == AppKind::FileExplorer) {
+                const int list_top = win.px_y + kTitleBarH + 4 + 3 * g_gfx_cell_h;
+                if (ms.y >= list_top) {
+                    const int clicked_row = (ms.y - list_top) / g_gfx_cell_h + win.scroll;
+                    const fs::FileRecord* entries[64]{};
+                    const size_t n = collect_dir_entries(win.cwd, entries);
+                    if (clicked_row >= 0 && clicked_row < static_cast<int>(n)) {
+                        if (win.selected == clicked_row) {
+                            handle_explorer_action(win, '\n');
+                        } else {
+                            win.selected = clicked_row;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+
+    // 4. Desktop Shortcuts
+    const bool lite = installer::running_in_lite_mode();
+    size_t vis = 0;
+    for (size_t i = 0; i < sizeof(kDesktopShortcuts) / sizeof(kDesktopShortcuts[0]); ++i) {
+        const auto& sc = kDesktopShortcuts[i];
+        if (sc.lite_only && !lite) continue;
+        int ix, iy, iw, ih;
+        shortcut_rect(vis++, H, ix, iy, iw, ih);
+        if (point_in_rect(ms.x, ms.y, ix, iy, iw, ih)) {
+            switch (sc.key) {
+                case 'E': open_app_window(AppKind::FileExplorer); break;
+                case 'C': leave_gui_for_prompt(); shell::run(); break;
+                case 'W': run_external_texe_from_gui("webbrowser.texe"); break;
+                case 'O': run_external_texe_from_gui("store.texe"); break;
+                case 'M': run_external_texe_from_gui("games.texe"); break;
+                case 'P': open_app_window(AppKind::ControlPanel); break;
+                case 'G': open_app_window(AppKind::Defender); break;
+                case 'S': run_external_texe_from_gui("settings.texe"); break;
+                case 'I': run_external_texe_from_gui("setup.texe"); break;
+            }
+            return true;
+        }
+    }
+    return changed;
 }
 
 void run_tristexplorer_shell() {
@@ -1166,9 +1716,20 @@ void run_tristexplorer_shell() {
     drivers::serial::write("\r\n[tristexplorer.texe Desktop active: F1/Space=Start, E=Explorer, C=TristCmd, Q=Exit to CLI]\r\n");
 
     uint64_t last_render_ms = 0;
+    uint64_t last_pwr_ms = 0;
+    int32_t prev_mx = -1;
+    int32_t prev_my = -1;
+    bool prev_left = false;
     while (g_desktop_running) {
         const uint64_t now_ms = arch::x86_64::uptime_ms_from_pit();
         processes::tick_all(stbl, now_ms);
+
+        drivers::xhci::poll_hid();
+        drivers::mouse().poll();
+        if (now_ms - last_pwr_ms >= 2000) {
+            drivers::power::refresh();
+            last_pwr_ms = now_ms;
+        }
 
         if (drivers::keyboard().consume_cad_request()) {
             leave_gui_for_prompt();
@@ -1177,7 +1738,15 @@ void run_tristexplorer_shell() {
             last_render_ms = 0;
         }
 
-        if (now_ms - last_render_ms >= 500) {
+        const bool mouse_acted = handle_mouse_desktop();
+        const auto& ms_now = drivers::mouse().state();
+        const bool mouse_moved = (ms_now.x != prev_mx || ms_now.y != prev_my || ms_now.left_down != prev_left);
+        prev_mx = ms_now.x;
+        prev_my = ms_now.y;
+        prev_left = ms_now.left_down;
+
+        const uint64_t redraw_interval = drivers::fb_console::is_active() ? 250ULL : 500ULL;
+        if (mouse_acted || mouse_moved || (now_ms - last_render_ms >= redraw_interval)) {
             render_desktop();
             last_render_ms = now_ms;
         }
@@ -1232,6 +1801,10 @@ void run_tristexplorer_shell() {
             open_app_window(AppKind::Defender);
         } else if (ch == 'S') {
             run_external_texe_from_gui("settings.texe");
+        } else if (ch == 'O') {
+            run_external_texe_from_gui("store.texe");
+        } else if (ch == 'M') {
+            run_external_texe_from_gui("games.texe");
         } else if (ch == 'i' || ch == 'I') {
             if (installer::running_in_lite_mode()) {
                 run_external_texe_from_gui("setup.texe");

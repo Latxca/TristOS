@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "drivers/fb_console.hpp"
+#include "pmm.hpp"
 #include "uefi_boot.hpp"
 
 namespace trist::drivers::fb_console {
@@ -15,6 +16,8 @@ trist::uefi::FramebufferInfo g_fb{};
 bool g_active = false;
 uint32_t g_cols = 80;
 uint32_t g_rows = 25;
+uint32_t* g_backbuf = nullptr;
+bool g_compositing = false;
 
 // Standard 16-color CGA/VGA RGB palette
 constexpr uint32_t kPalette[16] = {
@@ -154,6 +157,11 @@ void init(uint64_t boot_info_ptr) {
     if (g_cols < 80) g_cols = 80;
     if (g_rows < 25) g_rows = 25;
     g_active = true;
+    g_compositing = false;
+    g_backbuf = nullptr;
+    if (g_fb.width <= 2048u && g_fb.height <= 1200u) {
+        g_backbuf = static_cast<uint32_t*>(pmm::kmalloc(static_cast<size_t>(g_fb.width) * g_fb.height * sizeof(uint32_t)));
+    }
 }
 
 bool is_active() { return g_active; }
@@ -161,6 +169,100 @@ uint32_t width_px() { return g_active ? g_fb.width : 0; }
 uint32_t height_px() { return g_active ? g_fb.height : 0; }
 uint32_t cols() { return g_cols; }
 uint32_t rows() { return g_rows; }
+
+void begin_frame() {
+    if (g_active && g_backbuf != nullptr) g_compositing = true;
+}
+
+void present() {
+    if (!g_active || g_backbuf == nullptr) {
+        g_compositing = false;
+        return;
+    }
+    auto* fb = reinterpret_cast<volatile uint32_t*>(g_fb.base_addr);
+    for (uint32_t y = 0; y < g_fb.height; ++y) {
+        const uint32_t* src = g_backbuf + static_cast<size_t>(y) * g_fb.width;
+        volatile uint32_t* dst = fb + static_cast<uint64_t>(y) * g_fb.pixels_per_scanline;
+        for (uint32_t x = 0; x < g_fb.width; ++x) dst[x] = src[x];
+    }
+    g_compositing = false;
+}
+
+void put_pixel_px(int32_t x, int32_t y, uint32_t rgb) {
+    if (!g_active || x < 0 || y < 0) return;
+    const uint32_t ux = static_cast<uint32_t>(x);
+    const uint32_t uy = static_cast<uint32_t>(y);
+    if (ux >= g_fb.width || uy >= g_fb.height) return;
+    const uint32_t px = encode_pixel(rgb);
+    if (g_compositing && g_backbuf != nullptr) {
+        g_backbuf[static_cast<size_t>(uy) * g_fb.width + ux] = px;
+    } else {
+        auto* fb = reinterpret_cast<volatile uint32_t*>(g_fb.base_addr);
+        fb[static_cast<uint64_t>(uy) * g_fb.pixels_per_scanline + ux] = px;
+        if (g_backbuf != nullptr) g_backbuf[static_cast<size_t>(uy) * g_fb.width + ux] = px;
+    }
+}
+
+void fill_rect_px(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
+    if (!g_active || w <= 0 || h <= 0) return;
+    const int32_t x0 = (x < 0) ? 0 : x;
+    const int32_t y0 = (y < 0) ? 0 : y;
+    const int32_t x1 = (x + w > static_cast<int32_t>(g_fb.width)) ? static_cast<int32_t>(g_fb.width) : (x + w);
+    const int32_t y1 = (y + h > static_cast<int32_t>(g_fb.height)) ? static_cast<int32_t>(g_fb.height) : (y + h);
+    if (x0 >= x1 || y0 >= y1) return;
+
+    const uint32_t px = encode_pixel(rgb);
+    if (g_compositing && g_backbuf != nullptr) {
+        for (int32_t yy = y0; yy < y1; ++yy) {
+            uint32_t* line = g_backbuf + static_cast<size_t>(yy) * g_fb.width;
+            for (int32_t xx = x0; xx < x1; ++xx) line[xx] = px;
+        }
+    } else {
+        auto* fb = reinterpret_cast<volatile uint32_t*>(g_fb.base_addr);
+        for (int32_t yy = y0; yy < y1; ++yy) {
+            volatile uint32_t* line = fb + static_cast<uint64_t>(yy) * g_fb.pixels_per_scanline;
+            for (int32_t xx = x0; xx < x1; ++xx) line[xx] = px;
+        }
+    }
+}
+
+void draw_rect_outline_px(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
+    if (w <= 0 || h <= 0) return;
+    fill_rect_px(x, y, w, 1, rgb);
+    fill_rect_px(x, y + h - 1, w, 1, rgb);
+    fill_rect_px(x, y, 1, h, rgb);
+    fill_rect_px(x + w - 1, y, 1, h, rgb);
+}
+
+void draw_text_px(int32_t x, int32_t y, const char* s, uint32_t fg_rgb, uint32_t bg_rgb, bool transparent_bg) {
+    if (!g_active || !s) return;
+    for (int32_t i = 0; s[i] != '\0'; ++i) {
+        const int32_t gx = x + i * static_cast<int32_t>(kCellW);
+        if (gx >= static_cast<int32_t>(g_fb.width)) break;
+        if (gx + static_cast<int32_t>(kCellW) <= 0) continue;
+        const uint8_t u = static_cast<uint8_t>(s[i]);
+        const uint8_t* glyph = (u >= 0x20u && u <= 0x7Eu) ? kFont8x8[u - 0x20u] : kFont8x8[0];
+        for (uint32_t py = 0; py < kCellH; ++py) {
+            const uint8_t bits = glyph[py >> 1];
+            for (uint32_t px = 0; px < kCellW; ++px) {
+                const bool on = (bits & (0x80u >> px)) != 0;
+                if (on) put_pixel_px(gx + static_cast<int32_t>(px), y + static_cast<int32_t>(py), fg_rgb);
+                else if (!transparent_bg) put_pixel_px(gx + static_cast<int32_t>(px), y + static_cast<int32_t>(py), bg_rgb);
+            }
+        }
+    }
+}
+
+void blit_argb_px(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint32_t* argb) {
+    if (!g_active || !argb || w == 0 || h == 0) return;
+    for (uint32_t yy = 0; yy < h; ++yy) {
+        for (uint32_t xx = 0; xx < w; ++xx) {
+            const uint32_t c = argb[yy * w + xx];
+            if ((c & 0xFF000000u) == 0) continue; // transparent
+            put_pixel_px(x + static_cast<int32_t>(xx), y + static_cast<int32_t>(yy), c & 0x00FFFFFFu);
+        }
+    }
+}
 
 void clear(uint8_t vga_attr) {
     if (!g_active) return;

@@ -9,6 +9,7 @@
 #include "drivers/hda.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/intel_uhd.hpp"
+#include "drivers/mouse.hpp"
 #include "drivers/pci.hpp"
 #include "drivers/power.hpp"
 #include "drivers/rtl8822be.hpp"
@@ -32,8 +33,9 @@ void initialize(DriverTable* table) {
     const bool has_gop = fb_console::is_active();
     const bool has_acpi_pwr = power::status().acpi_fadt_found || power::status().ec_present;
     const bool is_hp14 = hp_stream::profile().is_hp_stream_14;
+    const bool has_mouse = mouse().state().ps2_present || xhci::status().hid_polling_ready;
 
-    table->count = 15;
+    table->count = 16;
     table->entries[0]  = {"uefi-gop-fb", has_gop, false};
     table->entries[1]  = {"vga-text-80x25", true, true};
     table->entries[2]  = {"ps2-keyboard-irq1", true, false};
@@ -49,6 +51,7 @@ void initialize(DriverTable* table) {
     table->entries[12] = {"ata-pio-disk", has_ata, false};
     table->entries[13] = {"intel-e1000-nic", has_net, false};
     table->entries[14] = {"hp-stream-14-profile", is_hp14, false};
+    table->entries[15] = {"ps2-usb-mouse", has_mouse, false};
 }
 
 void show(const DriverTable* table) {

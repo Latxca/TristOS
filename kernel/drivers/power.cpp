@@ -136,6 +136,33 @@ bool probe_ec_present() {
     return st != 0xFFu;
 }
 
+bool ec_wait_ibf_clear() {
+    for (uint32_t i = 0; i < 4096u; ++i) {
+        if ((inb(0x66u) & 0x02u) == 0) return true;
+        asm volatile("pause");
+    }
+    return false;
+}
+
+bool ec_wait_obf_full() {
+    for (uint32_t i = 0; i < 4096u; ++i) {
+        if ((inb(0x66u) & 0x01u) != 0) return true;
+        asm volatile("pause");
+    }
+    return false;
+}
+
+bool ec_read_byte(uint8_t offset, uint8_t* out_val) {
+    if (!g_status.ec_present || !out_val) return false;
+    if (!ec_wait_ibf_clear()) return false;
+    outb(0x66u, 0x80u); // RD_EC
+    if (!ec_wait_ibf_clear()) return false;
+    outb(0x62u, offset);
+    if (!ec_wait_obf_full()) return false;
+    *out_val = inb(0x62u);
+    return true;
+}
+
 } // namespace
 
 void init(uint64_t boot_info_ptr) {
@@ -181,6 +208,17 @@ void refresh() {
         g_status.battery_present = true;
         g_status.design_mwh = 41000; // 41 Wh 3-cell Li-ion
         g_status.ac_watts = 45;      // 45 W AC barrel power adapter
+        if (g_status.ec_present) {
+            uint8_t pct = 0;
+            uint8_t ac_st = 0;
+            // Probe common HP Gemini Lake ACPI EC telemetry offsets safely
+            if (ec_read_byte(0x95u, &pct) && pct > 0 && pct <= 100u) {
+                g_status.charge_percent = pct;
+            }
+            if (ec_read_byte(0x96u, &ac_st)) {
+                g_status.ac_online = (ac_st & 0x01u) != 0;
+            }
+        }
     } else if (g_status.ec_present) {
         g_status.battery_present = true;
         g_status.design_mwh = 41000;

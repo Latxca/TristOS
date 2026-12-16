@@ -12,6 +12,7 @@
 #include "texe.hpp"
 #include "uefi_boot.hpp"
 #include "uefi_esp.hpp"
+#include "ui_assets.hpp"
 #include "users.hpp"
 #include "version.hpp"
 
@@ -249,6 +250,70 @@ void ensure_system_entries(fs::Volume* vol) {
     }
 
     write_ring3_sysprobe(vol);
+    if (fs::FileRecord* cfg = fs::find_path(vol, "/TristOS/Config")) {
+        (void)cfg;
+        fs::FileHandle* ch = nullptr;
+        if (fs::open(vol, "/TristOS/Config/arrow.tcur",
+                     fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &ch) == fs::Status::Ok) {
+            size_t cw = 0;
+            (void)fs::write(vol, ch, sizeof(ui_assets::kArrowCursorTcur), ui_assets::kArrowCursorTcur, &cw);
+            (void)fs::close(vol, ch);
+        }
+    }
+    // Ring 3 graphical + audio syscall demo (/Programs/hello_gfx.texe)
+    {
+        static constexpr uint8_t kGfxCode[] = {
+            // sys_draw_rect(240, 140, 480, 220, 0x001E3A5F)
+            0x48, 0xBF, 0x8C, 0x00, 0x00, 0x00, 0xF0, 0x00, 0x00, 0x00,
+            0x48, 0xBE, 0xDC, 0x00, 0x00, 0x00, 0xE0, 0x01, 0x00, 0x00,
+            0xBA, 0x5F, 0x3A, 0x1E, 0x00,
+            0xB8, 0x0D, 0x00, 0x00, 0x00,
+            0xCD, 0x80,
+            // sys_draw_text(264, 170, msg, 0x00FFE066)
+            0x48, 0xBF, 0xAA, 0x00, 0x00, 0x00, 0x08, 0x01, 0x00, 0x00,
+            0x48, 0x8D, 0x35, 0x3B, 0x00, 0x00, 0x00,
+            0xBA, 0x66, 0xE0, 0xFF, 0x00,
+            0xB8, 0x0E, 0x00, 0x00, 0x00,
+            0xCD, 0x80,
+            // sys_write(msg, 43)
+            0x48, 0x8D, 0x3D, 0x28, 0x00, 0x00, 0x00,
+            0xBE, 0x2B, 0x00, 0x00, 0x00,
+            0xB8, 0x01, 0x00, 0x00, 0x00,
+            0xCD, 0x80,
+            // sys_play_tone(880, 120)
+            0xBF, 0x70, 0x03, 0x00, 0x00,
+            0xBE, 0x78, 0x00, 0x00, 0x00,
+            0xB8, 0x0F, 0x00, 0x00, 0x00,
+            0xCD, 0x80,
+            // sys_exit(0)
+            0x31, 0xFF,
+            0xB8, 0x02, 0x00, 0x00, 0x00,
+            0xCD, 0x80,
+            0xEB, 0xFE,
+            // String literal at +108 (43 chars + NUL)
+            'R','i','n','g',' ','3',' ','h','e','l','l','o','_','g','f','x','.','t','e','x','e',':',' ',
+            'G','O','P',' ','+',' ','A','u','d','i','o',' ','+',' ','i','n','t','8','0','\n','\0'
+        };
+        texe::Header ghdr{};
+        ghdr.magic = texe::kTexeMagic;
+        ghdr.version = texe::kTexeVersion1;
+        ghdr.header_size = sizeof(texe::Header);
+        ghdr.subsystem = texe::Subsystem::UserApp;
+        ghdr.flags = static_cast<uint32_t>(texe::ImageFlags::UserMode);
+        ghdr.entry_offset = 0;
+        ghdr.code_offset = sizeof(texe::Header);
+        ghdr.code_size = sizeof(kGfxCode);
+        ghdr.bss_size = 0;
+        ghdr.stack_reserve = 16384;
+        fs::FileHandle* gh = nullptr;
+        if (fs::open(vol, "/Programs/hello_gfx.texe",
+                     fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &gh) == fs::Status::Ok) {
+            size_t gw = 0;
+            (void)fs::write(vol, gh, sizeof(ghdr), &ghdr, &gw);
+            (void)fs::write(vol, gh, sizeof(kGfxCode), kGfxCode, &gw);
+            (void)fs::close(vol, gh);
+        }
+    }
     (void)fs::sync(vol);
 }
 

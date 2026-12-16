@@ -18,6 +18,7 @@
 #include "drivers/fb_console.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/keyboard.hpp"
+#include "drivers/mouse.hpp"
 #include "drivers/pci.hpp"
 #include "drivers/power.hpp"
 #include "drivers/sdhci.hpp"
@@ -198,6 +199,8 @@ void console_write_dec(uint64_t value) {
 }
 
 static bool poll_any_input_char(char& out_c) {
+    drivers::xhci::poll_hid();
+    drivers::mouse().poll();
     if (drivers::keyboard().poll_char(out_c)) return true;
     if (drivers::serial::try_read_char(out_c)) return true;
     return false;
@@ -542,6 +545,9 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     const size_t ata_count = drivers::ata::probe_and_register();
     const size_t sdhci_count = drivers::sdhci::probe_and_register();
     (void)drivers::xhci::probe_and_init();
+    drivers::mouse().init(
+        drivers::fb_console::is_active() ? static_cast<int32_t>(drivers::fb_console::width_px()) : 1366,
+        drivers::fb_console::is_active() ? static_cast<int32_t>(drivers::fb_console::height_px()) : 768);
 
     // 5. Network (e1000 Ethernet or RTL8822BE Wi-Fi 5 + Network Safety)
     bootlogo::advance_spinner("Initializing network & safety...");

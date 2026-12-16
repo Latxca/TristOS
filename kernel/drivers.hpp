@@ -9,7 +9,7 @@
 namespace trist::drivers {
 
 struct Driver { const char* name; bool present; bool generic; };
-struct DriverTable { Driver entries[16]; uint32_t count; };
+struct DriverTable { Driver entries[17]; uint32_t count; };
 
 void initialize(DriverTable* table);
 void show(const DriverTable* table);

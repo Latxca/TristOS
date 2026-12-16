@@ -3,8 +3,10 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "drivers/hda.hpp"
+#include "arch/x86_64/idt.hpp"
 #include "drivers/pci.hpp"
 #include "kernel.hpp"
+#include "pmm.hpp"
 
 namespace trist::drivers::hda {
 namespace {
@@ -12,11 +14,32 @@ namespace {
 inline constexpr uint32_t REG_GCAP      = 0x00u;
 inline constexpr uint32_t REG_GCTL      = 0x08u;
 inline constexpr uint32_t REG_STATESTS  = 0x0Eu;
+inline constexpr uint32_t REG_CORBLBASE = 0x40u;
+inline constexpr uint32_t REG_CORBUBASE = 0x44u;
+inline constexpr uint32_t REG_CORBCTL   = 0x4Cu;
+inline constexpr uint32_t REG_RIRBLBASE = 0x50u;
+inline constexpr uint32_t REG_RIRBUBASE = 0x54u;
+inline constexpr uint32_t REG_RIRBCTL   = 0x5Cu;
 inline constexpr uint32_t REG_ICW       = 0x60u;
 inline constexpr uint32_t REG_ICR       = 0x64u;
 inline constexpr uint32_t REG_ICS       = 0x68u;
 
+struct __attribute__((packed, aligned(16))) HdaBdlEntry {
+    uint64_t addr;
+    uint32_t len;
+    uint32_t ioc;
+};
+
 HdaStatus g_status{};
+uint8_t* g_pcm_buf = nullptr;
+HdaBdlEntry* g_bdl = nullptr;
+
+inline uint8_t mmio_read8(uint64_t base, uint32_t reg) {
+    return *reinterpret_cast<const volatile uint8_t*>(base + reg);
+}
+inline void mmio_write8(uint64_t base, uint32_t reg, uint8_t val) {
+    *reinterpret_cast<volatile uint8_t*>(base + reg) = val;
+}
 
 inline uint16_t mmio_read16(uint64_t base, uint32_t reg) {
     return *reinterpret_cast<const volatile uint16_t*>(base + reg);
@@ -88,13 +111,37 @@ bool probe_and_init() {
     }
 
     if (g_status.controller_ready) {
-        (void)mmio_read16(mmio, REG_GCAP);
+        const uint16_t gcap = mmio_read16(mmio, REG_GCAP);
+        g_status.iss_count = static_cast<uint8_t>((gcap >> 8) & 0x0Fu);
+        g_status.oss_count = static_cast<uint8_t>((gcap >> 12) & 0x0Fu);
         g_status.codec_mask = static_cast<uint16_t>(mmio_read16(mmio, REG_STATESTS) & 0x7FFFu);
+
+        // Initialize CORB/RIRB DMA base registers + BDL PCM output buffers (4096B aligned)
+        uint32_t* corb = reinterpret_cast<uint32_t*>(pmm::alloc_frame());
+        uint64_t* rirb = reinterpret_cast<uint64_t*>(pmm::alloc_frame());
+        g_pcm_buf = reinterpret_cast<uint8_t*>(pmm::alloc_frame());
+        g_bdl = reinterpret_cast<HdaBdlEntry*>(pmm::alloc_frame());
+        if (corb && rirb) {
+            const uint64_t cp = reinterpret_cast<uint64_t>(corb);
+            const uint64_t rp = reinterpret_cast<uint64_t>(rirb);
+            mmio_write32(mmio, REG_CORBLBASE, static_cast<uint32_t>(cp));
+            mmio_write32(mmio, REG_CORBUBASE, static_cast<uint32_t>(cp >> 32));
+            mmio_write32(mmio, REG_RIRBLBASE, static_cast<uint32_t>(rp));
+            mmio_write32(mmio, REG_RIRBUBASE, static_cast<uint32_t>(rp >> 32));
+            mmio_write8(mmio, REG_CORBCTL, 0x02u);
+            mmio_write8(mmio, REG_RIRBCTL, 0x02u);
+        }
+        g_status.pcm_dma_ready = (g_pcm_buf != nullptr && g_bdl != nullptr && g_status.oss_count > 0);
+
         for (uint8_t c = 0; c < 15; ++c) {
             if ((g_status.codec_mask & (1u << c)) != 0) {
                 uint32_t vid = 0;
                 if (send_verb(c, 0, 0xF0000u, &vid) && vid != 0) {
                     g_status.primary_codec_id = vid;
+                    // Power up AFG (NID 1) + enable DAC/Speaker Pin (ALC236/256 defaults)
+                    (void)send_verb(c, 1, 0x70500u, nullptr);
+                    (void)send_verb(c, 0x14, 0x70740u, nullptr); // Speaker Out Enable
+                    (void)send_verb(c, 0x21, 0x70740u, nullptr); // Headphone 3.5mm Out Enable
                     break;
                 }
             }
@@ -106,6 +153,53 @@ bool probe_and_init() {
 
 const HdaStatus& status() {
     return g_status;
+}
+
+bool play_pcm_tone(uint16_t frequency, uint16_t milliseconds) {
+    if (!g_status.present || !g_status.controller_ready || !g_status.pcm_dma_ready ||
+        g_status.speaker_muted || g_status.codec_mask == 0 || frequency < 20 || milliseconds == 0) {
+        return false;
+    }
+
+    // Generate 48 kHz 16-bit stereo square wave in 4096-byte cyclic DMA buffer
+    constexpr uint32_t kRate = 48000u;
+    constexpr uint32_t kFrames = 1024u; // 1024 * 4 bytes = 4096 bytes
+    const uint32_t half_period = (kRate / (2u * frequency)) > 0 ? (kRate / (2u * frequency)) : 1u;
+    const int16_t amp = static_cast<int16_t>((static_cast<int32_t>(g_status.master_volume_pct) * 12000) / 100);
+    auto* samples = reinterpret_cast<int16_t*>(g_pcm_buf);
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        const int16_t v = ((i / half_period) & 1u) ? amp : static_cast<int16_t>(-amp);
+        samples[i * 2 + 0] = v;
+        samples[i * 2 + 1] = v;
+    }
+
+    g_bdl[0] = {reinterpret_cast<uint64_t>(g_pcm_buf), 4096u, 0u};
+
+    const uint32_t sd0 = 0x80u + static_cast<uint32_t>(g_status.iss_count) * 0x20u;
+    // Reset output stream SD0
+    mmio_write8(g_status.mmio_base, sd0 + 0x00u, 0x01u);
+    for (uint32_t i = 0; i < 10000u; ++i) {
+        if ((mmio_read8(g_status.mmio_base, sd0 + 0x00u) & 0x01u) != 0) break;
+    }
+    mmio_write8(g_status.mmio_base, sd0 + 0x00u, 0x00u);
+
+    const uint64_t bdl_phys = reinterpret_cast<uint64_t>(g_bdl);
+    mmio_write32(g_status.mmio_base, sd0 + 0x18u, static_cast<uint32_t>(bdl_phys));
+    mmio_write32(g_status.mmio_base, sd0 + 0x1Cu, static_cast<uint32_t>(bdl_phys >> 32));
+    mmio_write32(g_status.mmio_base, sd0 + 0x08u, 4096u); // CBL
+    mmio_write16(g_status.mmio_base, sd0 + 0x0Cu, 0u);    // LVI (1 BDL entry - 1)
+    mmio_write16(g_status.mmio_base, sd0 + 0x12u, 0x0011u); // 48 kHz 16-bit 2ch
+
+    // Stream ID 1, RUN=1
+    mmio_write32(g_status.mmio_base, sd0 + 0x00u, (1u << 20) | 0x02u);
+
+    const uint64_t t0 = trist::arch::x86_64::uptime_ms_from_pit();
+    while ((trist::arch::x86_64::uptime_ms_from_pit() - t0) < milliseconds) {
+        asm volatile("hlt");
+    }
+
+    mmio_write8(g_status.mmio_base, sd0 + 0x00u, 0x00u); // Stop stream
+    return true;
 }
 
 void set_mic_muted(bool muted) {

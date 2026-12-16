@@ -59,6 +59,12 @@ bool play_tone(uint16_t frequency, uint16_t milliseconds) {
         return false;
     }
 
+    // Prefer real Intel HDA PCM DMA output when hardware codec is initialized;
+    // fall back to PIT channel 2 PC speaker.
+    if (drivers::hda::play_pcm_tone(frequency, milliseconds)) {
+        return true;
+    }
+
     const uint32_t div = 1193180u / frequency;
     outb(0x43, 0xB6);
     outb(0x42, static_cast<uint8_t>(div & 0xFFu));

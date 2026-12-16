@@ -11,6 +11,7 @@ namespace trist::drivers::xhci {
 struct ControllerStatus {
     bool present;
     bool running;
+    bool hid_polling_ready;
     uint16_t vendor_id;
     uint16_t device_id;
     uint64_t mmio_base;
@@ -19,9 +20,11 @@ struct ControllerStatus {
     uint8_t connected_ports;
     uint8_t usb3_ports;
     uint8_t usb2_ports;
+    uint32_t hid_events;
 };
 
 bool probe_and_init();
+void poll_hid();
 const ControllerStatus& status();
 void show_ports();
 
