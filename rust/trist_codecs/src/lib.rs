@@ -583,3 +583,180 @@ pub unsafe extern "C" fn trist_sha256(data_ptr: *const u8, len: usize, out_hash:
         out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn trist_hmac_sha256(
+    key_ptr: *const u8,
+    key_len: usize,
+    msg_ptr: *const u8,
+    msg_len: usize,
+    out_mac: *mut u8,
+) {
+    if out_mac.is_null() {
+        return;
+    }
+    let key = if key_ptr.is_null() || key_len == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(key_ptr, key_len)
+    };
+    let msg = if msg_ptr.is_null() || msg_len == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(msg_ptr, msg_len)
+    };
+
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let mut kh = [0u8; 32];
+        trist_sha256(key.as_ptr(), key.len(), kh.as_mut_ptr());
+        k_block[..32].copy_from_slice(&kh);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5Cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+
+    let mut inner_state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    sha256_compress(&mut inner_state, &ipad);
+    let mut blk = [0u8; 64];
+    let mut pos = 0usize;
+    for &b in msg {
+        blk[pos] = b;
+        pos += 1;
+        if pos == 64 {
+            sha256_compress(&mut inner_state, &blk);
+            pos = 0;
+        }
+    }
+    blk[pos] = 0x80;
+    pos += 1;
+    if pos > 56 {
+        for b in &mut blk[pos..64] { *b = 0; }
+        sha256_compress(&mut inner_state, &blk);
+        pos = 0;
+    }
+    for b in &mut blk[pos..56] { *b = 0; }
+    let inner_bits = ((64 + msg.len()) as u64).wrapping_mul(8);
+    blk[56..64].copy_from_slice(&inner_bits.to_be_bytes());
+    sha256_compress(&mut inner_state, &blk);
+
+    let mut inner_digest = [0u8; 32];
+    for (i, w) in inner_state.iter().enumerate() {
+        inner_digest[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+    }
+
+    let mut outer_buf = [0u8; 96];
+    outer_buf[..64].copy_from_slice(&opad);
+    outer_buf[64..96].copy_from_slice(&inner_digest);
+    trist_sha256(outer_buf.as_ptr(), 96, out_mac);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn trist_base64_encode(
+    src_ptr: *const u8,
+    src_len: usize,
+    dst_ptr: *mut u8,
+    dst_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if !out_len.is_null() { *out_len = 0; }
+    if dst_ptr.is_null() || dst_cap == 0 {
+        return -1;
+    }
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let src = if src_ptr.is_null() || src_len == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(src_ptr, src_len)
+    };
+    let dst = core::slice::from_raw_parts_mut(dst_ptr, dst_cap);
+    let mut di = 0usize;
+    let mut si = 0usize;
+    while si < src.len() {
+        if di + 5 > dst_cap {
+            return -1;
+        }
+        let b0 = src[si] as u32;
+        let b1 = if si + 1 < src.len() { src[si + 1] as u32 } else { 0 };
+        let b2 = if si + 2 < src.len() { src[si + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        dst[di] = TBL[((triple >> 18) & 0x3F) as usize];
+        dst[di + 1] = TBL[((triple >> 12) & 0x3F) as usize];
+        dst[di + 2] = if si + 1 < src.len() { TBL[((triple >> 6) & 0x3F) as usize] } else { b'=' };
+        dst[di + 3] = if si + 2 < src.len() { TBL[(triple & 0x3F) as usize] } else { b'=' };
+        di += 4;
+        si += 3;
+    }
+    if di < dst_cap {
+        dst[di] = 0;
+    }
+    if !out_len.is_null() { *out_len = di; }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn trist_base64_decode(
+    src_ptr: *const u8,
+    src_len: usize,
+    dst_ptr: *mut u8,
+    dst_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if !out_len.is_null() { *out_len = 0; }
+    if src_ptr.is_null() || dst_ptr.is_null() {
+        return -1;
+    }
+    let src = core::slice::from_raw_parts(src_ptr, src_len);
+    let dst = core::slice::from_raw_parts_mut(dst_ptr, dst_cap);
+    let mut val = 0u32;
+    let mut bits = 0u32;
+    let mut di = 0usize;
+    for &c in src {
+        if c == b'=' || c == b'\r' || c == b'\n' || c == b' ' {
+            continue;
+        }
+        let d = match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return -1,
+        };
+        val = (val << 6) | d;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            if di >= dst_cap {
+                return -1;
+            }
+            dst[di] = ((val >> bits) & 0xFF) as u8;
+            di += 1;
+        }
+    }
+    if !out_len.is_null() { *out_len = di; }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn trist_fnv1a_64(data_ptr: *const u8, len: usize) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    if data_ptr.is_null() || len == 0 {
+        return h;
+    }
+    let data = core::slice::from_raw_parts(data_ptr, len);
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}

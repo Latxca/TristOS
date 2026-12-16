@@ -3,6 +3,9 @@
 // C# SDK & Disk/Texe Tooling for TristOS
 
 using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
@@ -33,8 +36,15 @@ internal static class Program
         return args[0].ToLowerInvariant() switch
         {
             "pack-texe" => CmdPackTexe(args[1..]),
+            "inspect-texe" => CmdInspectTexe(args[1..]),
             "mkdisk" => CmdMkDisk(args[1..]),
             "lsdisk" => CmdLsDisk(args[1..]),
+            "inspect-ntfs" => CmdInspectNtfs(args[1..]),
+            "mkusb-esp" => CmdMkUsbEsp(args[1..]),
+            "gen-store" => CmdGenStore(args[1..]),
+            "gen-ota" => CmdGenOta(args[1..]),
+            "serve" => CmdServe(args[1..]),
+            "sha256" => CmdSha256(args[1..]),
             "inspect-cert" => CmdInspectCert(args[1..]),
             _ => PrintUsage()
         };
@@ -42,11 +52,18 @@ internal static class Program
 
     private static int PrintUsage()
     {
-        Console.WriteLine("TristStudio - C# Tooling for TristOS");
+        Console.WriteLine("TristStudio 4.1 - C# SDK, Disk, Store & OTA Tooling for TristOS");
         Console.WriteLine("Usage:");
         Console.WriteLine("  TristStudio pack-texe <input.bin> <output.texe> [user|daemon|shell|kernel] [entryOffset]");
+        Console.WriteLine("  TristStudio inspect-texe <input.texe>");
         Console.WriteLine("  TristStudio mkdisk <output.img> [sizeMiB]");
         Console.WriteLine("  TristStudio lsdisk <disk.img>");
+        Console.WriteLine("  TristStudio inspect-ntfs <disk.img> [offsetBytes]");
+        Console.WriteLine("  TristStudio mkusb-esp <usbMountOrOutDir> <BOOTX64.EFI> <KERNEL.BIN>");
+        Console.WriteLine("  TristStudio gen-store <repoDir>");
+        Console.WriteLine("  TristStudio gen-ota <repoDir> <version> <KERNEL.BIN> [BOOTX64.EFI] [channel] [notes]");
+        Console.WriteLine("  TristStudio serve <repoDir> [port]");
+        Console.WriteLine("  TristStudio sha256 <file>");
         Console.WriteLine("  TristStudio inspect-cert <cert.pem>");
         return 1;
     }
@@ -246,5 +263,245 @@ internal static class Program
         Console.WriteLine($"NotAfter   : {cert.NotAfter:u}");
         Console.WriteLine($"Thumbprint : {cert.Thumbprint}");
         return 0;
+    }
+
+    private static int CmdInspectTexe(string[] args)
+    {
+        if (args.Length < 1 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine(".texe file not found.");
+            return 1;
+        }
+        byte[] data = File.ReadAllBytes(args[0]);
+        if (data.Length >= TexeHeaderSize &&
+            BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(0, 4)) == TexeMagic)
+        {
+            ushort ver = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(4, 2));
+            byte sub = data[8];
+            uint flags = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(12, 4));
+            ulong entry = BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(16, 8));
+            ulong codeSz = BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(32, 8));
+            Console.WriteLine($"Binary .texe v{ver}: subsystem={sub}, flags=0x{flags:X8}, entry=0x{entry:X}, codeSize={codeSz} B");
+            return 0;
+        }
+        string text = Encoding.UTF8.GetString(data);
+        if (text.StartsWith("TRISTEXE", StringComparison.Ordinal))
+        {
+            Console.WriteLine("Manifest .texe:");
+            Console.WriteLine(text.Replace("\\n", Environment.NewLine));
+            return 0;
+        }
+        Console.Error.WriteLine("Unrecognized .texe format.");
+        return 1;
+    }
+
+    private static int CmdInspectNtfs(string[] args)
+    {
+        if (args.Length < 1 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Disk image not found.");
+            return 1;
+        }
+        long offset = args.Length > 1 && long.TryParse(args[1], out var o) ? o : 0;
+        using var fs = File.OpenRead(args[0]);
+        fs.Seek(offset, SeekOrigin.Begin);
+        byte[] bs = new byte[512];
+        if (fs.Read(bs, 0, 512) != 512)
+        {
+            Console.Error.WriteLine("Failed reading 512-byte boot sector.");
+            return 1;
+        }
+        string oem = Encoding.ASCII.GetString(bs, 3, 8);
+        if (oem != "NTFS    ")
+        {
+            Console.Error.WriteLine($"Not an NTFS boot sector (OEM='{oem}').");
+            return 1;
+        }
+        ushort bps = BinaryPrimitives.ReadUInt16LittleEndian(bs.AsSpan(11, 2));
+        byte spc = bs[13];
+        long totalSec = BinaryPrimitives.ReadInt64LittleEndian(bs.AsSpan(40, 8));
+        long mftLcn = BinaryPrimitives.ReadInt64LittleEndian(bs.AsSpan(48, 8));
+        ulong serial = BinaryPrimitives.ReadUInt64LittleEndian(bs.AsSpan(72, 8));
+        Console.WriteLine($"NTFS Boot Sector @ offset {offset}:");
+        Console.WriteLine($"  SectorSize   : {bps} B");
+        Console.WriteLine($"  ClusterSize  : {bps * spc} B ({spc} sectors)");
+        Console.WriteLine($"  TotalSectors : {totalSec} ({(totalSec * bps) / (1024 * 1024)} MiB)");
+        Console.WriteLine($"  $MFT LCN     : {mftLcn}");
+        Console.WriteLine($"  VolumeSerial : 0x{serial:X16}");
+        return 0;
+    }
+
+    private static int CmdMkUsbEsp(string[] args)
+    {
+        if (args.Length < 3 || !File.Exists(args[1]) || !File.Exists(args[2]))
+        {
+            Console.Error.WriteLine("Expected <outRootDir> <BOOTX64.EFI> <KERNEL.BIN>");
+            return 1;
+        }
+        string root = args[0];
+        string efiBootDir = Path.Combine(root, "EFI", "BOOT");
+        string efiTristDir = Path.Combine(root, "EFI", "TRISTOS");
+        Directory.CreateDirectory(efiBootDir);
+        Directory.CreateDirectory(efiTristDir);
+        File.Copy(args[1], Path.Combine(efiBootDir, "BOOTX64.EFI"), overwrite: true);
+        File.Copy(args[2], Path.Combine(efiTristDir, "KERNEL.BIN"), overwrite: true);
+        Console.WriteLine($"Staged UEFI USB tree in {root}: EFI/BOOT/BOOTX64.EFI + EFI/TRISTOS/KERNEL.BIN");
+        return 0;
+    }
+
+    private static int CmdSha256(string[] args)
+    {
+        if (args.Length < 1 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("File not found.");
+            return 1;
+        }
+        using var fs = File.OpenRead(args[0]);
+        byte[] hash = SHA256.HashData(fs);
+        Console.WriteLine($"{Convert.ToHexString(hash).ToLowerInvariant()}  {args[0]}");
+        return 0;
+    }
+
+    private static string FileSha256Hex(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
+    }
+
+    private static int CmdGenStore(string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("Expected <repoDir>");
+            return 1;
+        }
+        string repoDir = Path.GetFullPath(args[0]);
+        string pkgDir = Path.Combine(repoDir, "store", "pkgs");
+        Directory.CreateDirectory(pkgDir);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("# TristOS Store Catalog v1");
+        foreach (string pkgFile in Directory.GetFiles(pkgDir, "*.texe").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            string id = Path.GetFileNameWithoutExtension(pkgFile);
+            string kind = id.Contains("game", StringComparison.OrdinalIgnoreCase) ||
+                          id.Contains("inv", StringComparison.OrdinalIgnoreCase)
+                ? "game"
+                : "app";
+            var fi = new FileInfo(pkgFile);
+            string sha = FileSha256Hex(pkgFile);
+            sb.AppendLine($"ITEM|id={id}|type={kind}|ver=1.0|size={fi.Length}|sha256={sha}|url=/store/pkgs/{Path.GetFileName(pkgFile)}|title={id}|desc=Trist Store package");
+        }
+
+        string catalogPath = Path.Combine(repoDir, "store", "catalog.idx");
+        File.WriteAllText(catalogPath, sb.ToString(), new UTF8Encoding(false));
+        Console.WriteLine($"Generated Trist Store catalog: {catalogPath}");
+        return 0;
+    }
+
+    private static int CmdGenOta(string[] args)
+    {
+        if (args.Length < 3 || !File.Exists(args[2]))
+        {
+            Console.Error.WriteLine("Expected <repoDir> <version> <KERNEL.BIN> [BOOTX64.EFI] [channel] [notes]");
+            return 1;
+        }
+        string repoDir = Path.GetFullPath(args[0]);
+        string ver = args[1];
+        string kernelSrc = args[2];
+        string? efiSrc = args.Length > 3 && File.Exists(args[3]) ? args[3] : null;
+        string channel = args.Length > 4 ? args[4] : "stable";
+        string notes = args.Length > 5 ? args[5] : $"TristOS {ver} OTA release";
+
+        string[] verNums = ver.Split(' ')[0].Split('.');
+        int maj = verNums.Length > 0 && int.TryParse(verNums[0], out var mj) ? mj : 4;
+        int min = verNums.Length > 1 && int.TryParse(verNums[1], out var mn) ? mn : 2;
+        int pat = verNums.Length > 2 && int.TryParse(verNums[2], out var pt) ? pt : 0;
+
+        string otaDir = Path.Combine(repoDir, "ota");
+        string verDirName = $"{maj}.{min}.{pat}";
+        string verDir = Path.Combine(otaDir, verDirName);
+        Directory.CreateDirectory(verDir);
+
+        string dstKernel = Path.Combine(verDir, "KERNEL.BIN");
+        File.Copy(kernelSrc, dstKernel, overwrite: true);
+        var kInfo = new FileInfo(dstKernel);
+        string kSha = FileSha256Hex(dstKernel);
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"VERSION={ver}");
+        sb.AppendLine($"MAJOR={maj}");
+        sb.AppendLine($"MINOR={min}");
+        sb.AppendLine($"PATCH={pat}");
+        sb.AppendLine($"CHANNEL={channel}");
+        sb.AppendLine($"KERNEL_URL=/ota/{verDirName}/KERNEL.BIN");
+        sb.AppendLine($"KERNEL_SIZE={kInfo.Length}");
+        sb.AppendLine($"KERNEL_SHA256={kSha}");
+
+        if (efiSrc != null)
+        {
+            string dstEfi = Path.Combine(verDir, "BOOTX64.EFI");
+            File.Copy(efiSrc, dstEfi, overwrite: true);
+            var eInfo = new FileInfo(dstEfi);
+            string eSha = FileSha256Hex(dstEfi);
+            sb.AppendLine($"EFI_URL=/ota/{verDirName}/BOOTX64.EFI");
+            sb.AppendLine($"EFI_SIZE={eInfo.Length}");
+            sb.AppendLine($"EFI_SHA256={eSha}");
+        }
+        sb.AppendLine($"NOTES={notes}");
+
+        string manifestPath = Path.Combine(otaDir, "latest.ini");
+        File.WriteAllText(manifestPath, sb.ToString(), new UTF8Encoding(false));
+        Console.WriteLine($"Generated OTA manifest: {manifestPath} (v{maj}.{min}.{pat})");
+        return 0;
+    }
+
+    private static int CmdServe(string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("Expected <repoDir> [port]");
+            return 1;
+        }
+        string repoRoot = Path.GetFullPath(args[0]);
+        Directory.CreateDirectory(repoRoot);
+        int port = args.Length > 1 && int.TryParse(args[1], out var p) ? p : 8080;
+
+        var listener = new TcpListener(IPAddress.Any, port);
+        listener.Start();
+        Console.WriteLine($"Trist Store & OTA HTTP Server listening on http://0.0.0.0:{port}/ (root={repoRoot})");
+
+        while (true)
+        {
+            using TcpClient client = listener.AcceptTcpClient();
+            using NetworkStream stream = client.GetStream();
+            byte[] reqBuf = new byte[2048];
+            int r = stream.Read(reqBuf, 0, reqBuf.Length);
+            if (r <= 0) continue;
+
+            string reqText = Encoding.ASCII.GetString(reqBuf, 0, r);
+            string firstLine = reqText.Split('\n')[0].Trim();
+            string[] parts = firstLine.Split(' ');
+            string urlPath = parts.Length >= 2 ? parts[1] : "/";
+            int q = urlPath.IndexOf('?');
+            if (q >= 0) urlPath = urlPath[..q];
+            urlPath = urlPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
+            if (string.IsNullOrEmpty(urlPath)) urlPath = Path.Combine("store", "catalog.idx");
+
+            string fullPath = Path.GetFullPath(Path.Combine(repoRoot, urlPath));
+            if (!fullPath.StartsWith(repoRoot, StringComparison.Ordinal) || !File.Exists(fullPath))
+            {
+                byte[] nf = Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found");
+                stream.Write(nf, 0, nf.Length);
+                continue;
+            }
+
+            byte[] payload = File.ReadAllBytes(fullPath);
+            string hdr = $"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+            byte[] hdrBytes = Encoding.ASCII.GetBytes(hdr);
+            stream.Write(hdrBytes, 0, hdrBytes.Length);
+            stream.Write(payload, 0, payload.Length);
+            Console.WriteLine($"200 GET /{urlPath.Replace(Path.DirectorySeparatorChar, '/')} ({payload.Length} B)");
+        }
     }
 }
