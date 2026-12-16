@@ -84,6 +84,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/ui.o \
 	$(BUILD)/panic.o \
 	$(BUILD)/drivers/keyboard.o \
+	$(BUILD)/drivers/mouse.o \
 	$(BUILD)/drivers/e1000.o \
 	$(BUILD)/drivers/fb_console.o \
 	$(BUILD)/drivers/hp_stream.o \
@@ -184,7 +185,7 @@ checksum: $(ISO)
 	@cat $(CHECKSUMS)
 
 source-checksum:
-	@find boot kernel apps lang rust tools licenses Makefile README.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md $(ALLOWED_SIGNERS) tristosbootimg.jpeg -type f -not -name '.DS_Store' -not -path '*/target/*' -not -path '*/bin/*' -not -path '*/obj/*' | LC_ALL=C sort | xargs $(SHA256) > $(SOURCE_CHECKSUMS)
+	@find boot kernel apps assets lang rust tools licenses Makefile README.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md $(ALLOWED_SIGNERS) tristosbootimg.jpeg -type f -not -name '.DS_Store' -not -path '*/target/*' -not -path '*/bin/*' -not -path '*/obj/*' | LC_ALL=C sort | xargs $(SHA256) > $(SOURCE_CHECKSUMS)
 	@echo "Wrote $(SOURCE_CHECKSUMS)"
 
 sign: checksum
