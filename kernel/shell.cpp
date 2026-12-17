@@ -6,6 +6,7 @@
 #include "audio.hpp"
 #include "boot_logo.hpp"
 #include "clock.hpp"
+#include "crypto.hpp"
 #include "drivers/hda.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/intel_uhd.hpp"
@@ -16,11 +17,14 @@
 #include "net.hpp"
 #include "ntfs.hpp"
 #include "partitions.hpp"
+#include "pe_loader.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
+#include "security_vault.hpp"
 #include "services.hpp"
 #include "storage.hpp"
 #include "store_ota.hpp"
+#include "telephony.hpp"
 #include "video.hpp"
 
 namespace trist::shell {
@@ -472,7 +476,12 @@ void cmd_type(const char* target_arg) {
     uint64_t offset = 0;
     while (offset < rec->size_bytes) {
         size_t n = 0;
-        if (fs::read_file_bytes(g_ctx.volume, full_path, offset, 256, chunk, &n) != fs::Status::Ok || n == 0) {
+        const fs::Status fst = fs::read_file_bytes(g_ctx.volume, full_path, offset, 256, chunk, &n);
+        if (fst == fs::Status::KeyLocked) {
+            out_line("Access blocked: BFU mode (FS encryption keys PURGED from RAM). Run UNLOCK.");
+            return;
+        }
+        if (fst != fs::Status::Ok || n == 0) {
             break;
         }
         chunk[n] = '\0';
@@ -651,8 +660,11 @@ void print_help() {
     out_line("  STORE [sync|server|install|remove] / OTA [check|download|apply|server|channel]");
     out_line("  Apps 4.1: PAINT / DEVMGR / MUSIC / HEX / NETTOOLS / HASH / TIMER / GAMES / NOTEPAD");
     out_line("  INSTALL / SETUP     Launch TristOS Drive Installer & Updater (Lite Mode)");
-    out_line("  LOCK                Lock workstation");
-    out_line("  START / RUN <app>   Invoke a .texe binary (including Ring 3)");
+    out_line("  LOCK [bfu]          Lock screen (AFU keeps keys) or purge FS keys -> BFU");
+    out_line("  UNLOCK / SECURITY   BFU/AFU vault status, key purge, unlock, and encryption");
+    out_line("  JOURNAL / CACLS     TristFS WAL journal stats & durable file ACL management");
+    out_line("  PE / BT / PPP / MORSE  PE32+ .exe inspector, Bluetooth HCI, PPP dial-up, Morse");
+    out_line("  START / RUN <app>   Invoke a .texe or PE32+ .exe binary in Ring 3");
     out_line("  EXIT / SHUTDOWN     Exit tristcmd or power off");
 }
 
@@ -901,7 +913,164 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
     } else if (str_eq_ci(cmd, "telephone")) {
         try_invoke_app("telephone.texe", 0, nullptr);
     } else if (str_eq_ci(cmd, "lock")) {
-        try_invoke_app("locksystem.texe", 0, nullptr);
+        if (argc > 1) try_invoke_app("locksystem.texe", argc, argv);
+        else try_invoke_app("locksystem.texe", 0, nullptr);
+    } else if (str_eq_ci(cmd, "unlock")) {
+        if (security::is_afu()) {
+            out_line("Security Vault is already in AFU mode (FS keys active in RAM).");
+        } else if (g_ctx.read_line) {
+            char pw[64]{};
+            out("First Unlock password: ");
+            g_ctx.read_line(pw, sizeof(pw), false);
+            if (security::unlock_first(g_ctx.volume, pw)) {
+                out_line("Unlocked -> AFU mode active (FS encryption keys loaded in RAM).");
+            } else {
+                out_line("Unlock failed: invalid password or keybag tag.");
+            }
+            crypto::secure_zero(pw, sizeof(pw));
+        }
+    } else if (str_eq_ci(cmd, "security")) {
+        if (argc < 2 || str_eq_ci(argv[1], "status")) {
+            security::show_status(g_ctx.volume);
+        } else if (str_eq_ci(argv[1], "purge") || str_eq_ci(argv[1], "bfu")) {
+            security::purge_keys_to_bfu();
+            out_line("Filesystem encryption keys PURGED from RAM -> BFU mode active.");
+        } else if (str_eq_ci(argv[1], "lock-bfu")) {
+            const char* largv[2] = {"locksystem.texe", "bfu"};
+            try_invoke_app("locksystem.texe", 2, largv);
+        } else if (str_eq_ci(argv[1], "lock-afu")) {
+            try_invoke_app("locksystem.texe", 0, nullptr);
+        } else if (str_eq_ci(argv[1], "unlock") || str_eq_ci(argv[1], "afu")) {
+            if (g_ctx.read_line) {
+                char pw[64]{};
+                out("Password for First Unlock (BFU -> AFU): ");
+                g_ctx.read_line(pw, sizeof(pw), false);
+                if (security::unlock_first(g_ctx.volume, pw)) {
+                    out_line("Unlocked -> AFU active.");
+                } else {
+                    out_line("Unlock failed.");
+                }
+                crypto::secure_zero(pw, sizeof(pw));
+            }
+        } else if (str_eq_ci(argv[1], "encrypt")) {
+            if (!security::is_afu()) {
+                out_line("Cannot encrypt in BFU mode. Run 'UNLOCK' first.");
+            } else if (argc >= 3) {
+                char fp[fs::kMaxPathLen]{};
+                resolve_path(argv[2], fp);
+                const fs::FileRecord* rec = fs::find_path(g_ctx.volume, fp);
+                if (!rec) {
+                    out_line("File not found.");
+                } else if (rec->size_bytes <= 16384) {
+                    uint8_t buf[16384]{};
+                    size_t rd = 0;
+                    const size_t sz = static_cast<size_t>(rec->size_bytes);
+                    const bool ok = (sz == 0) || (fs::read_file_bytes(g_ctx.volume, fp, 0, sz, buf, &rd) == fs::Status::Ok && rd == sz);
+                    if (ok && fs::set_encrypted(g_ctx.volume, fp, true) == fs::Status::Ok) {
+                        if (sz > 0) {
+                            fs::FileHandle* wh = nullptr;
+                            if (fs::open(g_ctx.volume, fp, fs::OpenFlags::Write | fs::OpenFlags::Truncate, &wh) == fs::Status::Ok) {
+                                size_t wr = 0;
+                                (void)fs::write(g_ctx.volume, wh, sz, buf, &wr);
+                                (void)fs::close(g_ctx.volume, wh);
+                            }
+                        }
+                        (void)fs::sync(g_ctx.volume);
+                        out("Encrypted in place (ChaCha20-256): "); out_line(fp);
+                    } else {
+                        out_line("Encryption failed.");
+                    }
+                    crypto::secure_zero(buf, sizeof(buf));
+                } else {
+                    out_line("File exceeds 16 KiB inline re-encrypt limit.");
+                }
+            } else {
+                const uint32_t cnt = security::encrypt_user_tree(g_ctx.volume);
+                out("Encrypted user/program data files: "); out_u64(cnt); out_line("");
+            }
+        } else {
+            out_line("Usage: SECURITY [status|unlock|purge|lock-afu|lock-bfu|encrypt [path]]");
+        }
+    } else if (str_eq_ci(cmd, "journal")) {
+        out("TristFS Write-Ahead Journal seq="); out_u64(fs::journal_seq_count());
+        out("  replays="); out_u64(fs::journal_replay_count());
+        out_line("");
+    } else if (str_eq_ci(cmd, "cacls")) {
+        if (argc < 2) {
+            out_line("Usage: CACLS <path> [uid gid rwx]");
+        } else {
+            char fp[fs::kMaxPathLen]{};
+            resolve_path(argv[1], fp);
+            if (argc >= 5) {
+                const uint32_t uid = parse_u32_simple(argv[2], 1);
+                const uint32_t gid = parse_u32_simple(argv[3], 1);
+                uint8_t allow = 0;
+                for (size_t k = 0; argv[4][k] != '\0'; ++k) {
+                    const char ch = to_lower_ascii(argv[4][k]);
+                    if (ch == 'r') allow |= fs::kAclRead;
+                    else if (ch == 'w') allow |= fs::kAclWrite;
+                    else if (ch == 'x') allow |= fs::kAclExec;
+                    else if (ch == 'd') allow |= fs::kAclDelete;
+                }
+                const auto st = fs::set_acl(g_ctx.volume, fp, uid, gid, allow, 0);
+                out("ACL update -> "); out_line(fs::status_to_string(st));
+            } else {
+                fs::AclEntry list[16]{};
+                const size_t n = fs::list_acls(g_ctx.volume, fp, list, 16);
+                out("ACLs on T:"); out(fp); out(" count="); out_u64(n); out_line("");
+                for (size_t i = 0; i < n; ++i) {
+                    out("  uid="); out_u64(list[i].uid);
+                    out(" gid="); out_u64(list[i].gid);
+                    out(" allow=0x"); out_hex(list[i].allow_mask);
+                    out_line("");
+                }
+            }
+        }
+    } else if (str_eq_ci(cmd, "pe")) {
+        if (argc < 2) {
+            out_line("Usage: PE <file.exe>");
+        } else {
+            char fp[fs::kMaxPathLen]{};
+            resolve_path(argv[1], fp);
+            pe::PeImageInfo pi{};
+            const auto pst = pe::inspect_file(g_ctx.volume, fp, &pi);
+            if (pst != pe::Status::Ok) {
+                out("PE inspect error: "); out_line(pe::status_to_string(pst));
+            } else {
+                out("PE32+ AMD64 valid: ImageBase=0x"); out_hex(pi.image_base);
+                out(" EntryRVA=0x"); out_hex(pi.entry_rva);
+                out(" Sections="); out_u64(pi.section_count);
+                out_line("");
+            }
+        }
+    } else if (str_eq_ci(cmd, "bt")) {
+        const auto& bti = drivers::rtl8822be::bt_info();
+        if (argc > 1 && str_eq_ci(argv[1], "scan")) {
+            out_line(drivers::rtl8822be::bt_hci_reset_and_scan() ? "BT 4.2 HCI reset + inquiry scan active." : "BT combo offline.");
+        } else if (argc > 2 && str_eq_ci(argv[1], "pair")) {
+            out_line(drivers::rtl8822be::bt_pair_device(argv[2]) ? "Paired BT device." : "Pair failed.");
+        } else {
+            out("Bluetooth 4.2 HCI: "); out_line(bti.hci_ready ? "READY" : "inactive");
+            out("  Paired count="); out_u64(bti.paired_count); out_line("");
+        }
+    } else if (str_eq_ci(cmd, "ppp")) {
+        static telephony::State s_ppp{};
+        static bool s_ppp_init = false;
+        if (!s_ppp_init) { telephony::initialize(&s_ppp); s_ppp_init = true; }
+        if (argc > 1 && str_eq_ci(argv[1], "connect")) {
+            (void)telephony::dial(&s_ppp, "5550199");
+            out_line(telephony::negotiate_ppp(&s_ppp) ? "PPP LCP/IPCP connected." : "PPP negotiation timed out (no peer on COM1/COM2).");
+        } else {
+            telephony::show_status(&s_ppp);
+        }
+    } else if (str_eq_ci(cmd, "morse")) {
+        if (argc < 2) {
+            out_line("Usage: MORSE <text>");
+        } else {
+            char enc[256]{};
+            (void)telephony::encode_morse(argv[1], enc, sizeof(enc));
+            out("Morse: "); out_line(enc);
+        }
     } else if (str_eq_ci(cmd, "install") || str_eq_ci(cmd, "setup")) {
         try_invoke_app("setup.texe", 0, nullptr);
     } else if (str_eq_ci(cmd, "codectest")) {

@@ -27,6 +27,7 @@
 #include "partitions.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
+#include "security_vault.hpp"
 #include "services.hpp"
 #include "settings.hpp"
 #include "shell.hpp"
@@ -525,7 +526,13 @@ void render_defender_window(Window& win, uint8_t body_attr) {
     draw_text(cx + 26, cy + 8, "/", body_attr);
     draw_u64(cx + 27, cy + 8, bad_cnt, body_attr);
 
-    draw_text(cx, cy + 10, "[D]Def [F]FW [N]Safety [K]Reconnect [T]TestWorm", body_attr, win.w - 4);
+    draw_text(cx, cy + 9, "Vault Mode: ", body_attr);
+    draw_text(cx + 12, cy + 9,
+              security::is_afu() ? "AFU (Keys in RAM - Apps OK)" : "BFU (Keys PURGED from RAM)",
+              security::is_afu() ? static_cast<uint8_t>((body_attr & 0xF0) | 0x02) : 0x4F,
+              win.w - 16);
+
+    draw_text(cx, cy + 11, "[D]Def [F]FW [N]Safety [K]Reconn [B]Purge->BFU [U]Unlock", body_attr, win.w - 4);
     (void)sealed_cnt;
 }
 
@@ -1047,7 +1054,12 @@ void render_desktop_gfx() {
         tab_x += 120;
     }
 
-    // System tray: Network / Safety + Battery + RTC Clock
+    // System tray: Security Mode (AFU/BFU) + Network / Safety + Battery + RTC Clock
+    const int tray_sec_x = W - 322;
+    const bool afu_now = security::is_afu();
+    drivers::fb_console::fill_rect_px(tray_sec_x, tby + 6, 56, 26, afu_now ? 0x165E38u : 0xA82828u);
+    drivers::fb_console::draw_text_px(tray_sec_x + 12, tby + 11, afu_now ? "AFU" : "BFU", 0xFFFFFFu, 0, true);
+
     const int tray_net_x = W - 256;
     if (net::safety_status().tripped_disconnected) {
         drivers::fb_console::fill_rect_px(tray_net_x, tby + 6, 68, 26, 0xB82828u);
@@ -1162,17 +1174,19 @@ void render_desktop() {
     draw_text(0, 24, " Start ", g_start_menu_open ? 0x2F : 0x20);
 
     int tx = 8;
-    for (int i = 0; i < static_cast<int>(kMaxWindows) && tx < 60; ++i) {
+    for (int i = 0; i < static_cast<int>(kMaxWindows) && tx < 56; ++i) {
         if (!g_windows[i].open) continue;
         const bool active = (i == g_active_win && !g_windows[i].minimized);
         const uint8_t tattr = active ? 0x30 : (g_windows[i].minimized ? 0x07 : 0x1F);
         put_cell(tx++, 24, '[', tattr);
         if (g_windows[i].minimized) put_cell(tx++, 24, '_', tattr);
         const char* tab = short_tab_for(g_windows[i].kind);
-        for (int k = 0; tab[k] != '\0' && tx < 59; ++k) put_cell(tx++, 24, tab[k], tattr);
+        for (int k = 0; tab[k] != '\0' && tx < 55; ++k) put_cell(tx++, 24, tab[k], tattr);
         put_cell(tx++, 24, ']', tattr);
         put_cell(tx++, 24, ' ', 0x17);
     }
+
+    draw_text(57, 24, security::is_afu() ? "AFU" : "BFU", security::is_afu() ? 0x2F : 0x4F);
 
     if (net::safety_status().tripped_disconnected) {
         draw_text(61, 24, "CUT!", 0x4F);
@@ -1251,9 +1265,16 @@ void handle_explorer_action(Window& win, char ch) {
                     console_write_line("----------------------------------------");
                     uint8_t buf[513]{};
                     size_t rd = 0;
-                    if (fs::read_file_bytes(trist::active_volume(), child_path, 0, 512, buf, &rd) == fs::Status::Ok) {
+                    const fs::Status fst = fs::read_file_bytes(trist::active_volume(), child_path, 0, 512, buf, &rd);
+                    if (fst == fs::Status::Ok) {
                         buf[rd] = '\0';
                         console_write_line(reinterpret_cast<const char*>(buf));
+                    } else if (fst == fs::Status::KeyLocked) {
+                        console_write_line("[LOCKED] File encrypted; currently in BFU mode (keys purged from RAM).");
+                        console_write_line("Run UNLOCK or lockscreen password to enter AFU mode.");
+                    } else {
+                        console_write("Read error: ");
+                        console_write_line(fs::status_to_string(fst));
                     }
                     console_write_line("----------------------------------------");
                     console_write_line("Press Enter to return to Desktop...");
@@ -1343,7 +1364,12 @@ void handle_window_key(Window& win, char ch) {
             else if (ch == 'n') net::set_safety_enabled(!net::safety_status().enabled);
             else if (ch == 'k') (void)net::reconnect_after_safety();
             else if (ch == 't') net::trigger_safety_test(true);
-            else if (ch == '\n' || ch == '\r') {
+            else if (ch == 'b') {
+                security::purge_keys_to_bfu();
+                services::push_notification("Security Vault", "FMEK purged from RAM -> BFU mode");
+            } else if (ch == 'u') {
+                run_external_texe_from_gui("locksystem.texe");
+            } else if (ch == '\n' || ch == '\r') {
                 services::log_event("defender", services::EventSeverity::Info, "Manual T: integrity scan complete");
                 services::push_notification("Trist Defender", "Volume T: signature scan clean");
             }

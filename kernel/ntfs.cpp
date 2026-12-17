@@ -15,6 +15,7 @@ inline constexpr uint32_t kMagicIndx = 0x58444E49u;            // "INDX"
 
 inline constexpr uint32_t kAttrStdInfo       = 0x10u;
 inline constexpr uint32_t kAttrFileName      = 0x30u;
+inline constexpr uint32_t kAttrSecDesc       = 0x50u;
 inline constexpr uint32_t kAttrVolumeName    = 0x60u;
 inline constexpr uint32_t kAttrVolumeInfo    = 0x70u;
 inline constexpr uint32_t kAttrData          = 0x80u;
@@ -575,15 +576,122 @@ bool list_directory(Volume* vol, const char* path, DirEntry* out_entries, size_t
 
 bool read_file(Volume* vol, const char* path, uint64_t offset, size_t max_bytes, void* out_buf, size_t* out_read) {
     if (out_read) *out_read = 0;
-    if (!vol || !vol->mounted || !out_buf) return false;
+    if (!vol || !vol->mounted || !path || !out_buf) return false;
 
+    // Support Alternate Data Streams: "path:StreamName"
+    char clean_path[256]{};
+    char stream_name[64]{};
+    bool has_stream = false;
+    size_t colon_pos = 0;
+    for (size_t i = 0; path[i] != '\0'; ++i) {
+        if (path[i] == ':' && i > 1) {
+            has_stream = true;
+            colon_pos = i;
+            break;
+        }
+    }
+    if (has_stream) {
+        size_t pi = 0;
+        for (; pi < colon_pos && pi + 1 < sizeof(clean_path); ++pi) clean_path[pi] = path[pi];
+        clean_path[pi] = '\0';
+        size_t si = 0;
+        for (size_t j = colon_pos + 1; path[j] != '\0' && si + 1 < sizeof(stream_name); ++j) {
+            stream_name[si++] = path[j];
+        }
+        stream_name[si] = '\0';
+    } else {
+        size_t pi = 0;
+        while (path[pi] != '\0' && pi + 1 < sizeof(clean_path)) { clean_path[pi] = path[pi]; ++pi; }
+        clean_path[pi] = '\0';
+    }
+
+    uint64_t file_mft = 0;
+    if (!resolve_path_mft(vol, clean_path, &file_mft)) return false;
+
+    uint8_t rec[kMaxMftRecBytes]{};
+    if (!read_mft_record(vol, file_mft, rec)) return false;
+
+    uint32_t off = rd16(rec + 20);
+    const uint32_t limit = rd32(rec + 24);
+    while (off + 16 <= limit && off + 16 <= vol->info.mft_record_size) {
+        const uint32_t type = rd32(rec + off);
+        if (type == kAttrEnd || type == 0) break;
+        const uint32_t len = rd32(rec + off + 4);
+        if (len < 16 || off + len > vol->info.mft_record_size) break;
+        if (type == kAttrData) {
+            const uint8_t nlen = rec[off + 9];
+            if (!has_stream && nlen == 0) {
+                return read_attr_data(vol, rec + off, offset, max_bytes, out_buf, out_read);
+            }
+            if (has_stream && nlen > 0) {
+                const uint16_t noff = rd16(rec + off + 10);
+                if (off + noff + nlen * 2u <= off + len) {
+                    char aname[64]{};
+                    utf16le_to_ascii(rec + off + noff, nlen, aname, sizeof(aname));
+                    if (cstr_eq_ci(aname, stream_name)) {
+                        return read_attr_data(vol, rec + off, offset, max_bytes, out_buf, out_read);
+                    }
+                }
+            }
+        }
+        off += len;
+    }
+    return false;
+}
+
+bool stat_file(Volume* vol, const char* path, StatInfo* out_stat) {
+    if (!vol || !vol->mounted || !path || !out_stat) return false;
+    *out_stat = StatInfo{};
     uint64_t file_mft = 0;
     if (!resolve_path_mft(vol, path, &file_mft)) return false;
 
     uint8_t rec[kMaxMftRecBytes]{};
     if (!read_mft_record(vol, file_mft, rec)) return false;
 
-    // Locate unnamed $DATA attribute (name_length == 0)
+    out_stat->valid = true;
+    out_stat->mft_record = file_mft;
+    out_stat->is_directory = (rd16(rec + 22) & 0x02u) != 0;
+
+    uint32_t off = rd16(rec + 20);
+    const uint32_t limit = rd32(rec + 24);
+    while (off + 16 <= limit && off + 16 <= vol->info.mft_record_size) {
+        const uint32_t type = rd32(rec + off);
+        if (type == kAttrEnd || type == 0) break;
+        const uint32_t len = rd32(rec + off + 4);
+        if (len < 16 || off + len > vol->info.mft_record_size) break;
+
+        if (type == kAttrStdInfo && rec[off + 8] == 0) {
+            const uint16_t val_off = rd16(rec + off + 20);
+            if (val_off + 36 <= len) {
+                const uint8_t* si = rec + off + val_off;
+                out_stat->created_filetime = rd64(si + 0);
+                out_stat->modified_filetime = rd64(si + 8);
+                out_stat->dos_attributes = rd32(si + 32);
+            }
+        } else if (type == kAttrSecDesc) {
+            out_stat->has_security_descriptor = true;
+        } else if (type == kAttrData) {
+            ++out_stat->stream_count;
+            if (rec[off + 9] == 0) {
+                out_stat->is_resident = (rec[off + 8] == 0);
+                if (out_stat->is_resident) {
+                    out_stat->file_size = rd32(rec + off + 16);
+                } else if (len >= 56) {
+                    out_stat->file_size = rd64(rec + off + 48);
+                }
+            }
+        }
+        off += len;
+    }
+    return true;
+}
+
+bool count_free_clusters(Volume* vol, uint64_t* out_free_clusters) {
+    if (!vol || !vol->mounted || !out_free_clusters) return false;
+    *out_free_clusters = 0;
+    uint8_t rec[kMaxMftRecBytes]{};
+    if (!read_mft_record(vol, 6ULL, rec)) return false; // MFT 6 = $Bitmap
+
     uint32_t off = rd16(rec + 20);
     const uint32_t limit = rd32(rec + 24);
     while (off + 16 <= limit && off + 16 <= vol->info.mft_record_size) {
@@ -592,7 +700,113 @@ bool read_file(Volume* vol, const char* path, uint64_t offset, size_t max_bytes,
         const uint32_t len = rd32(rec + off + 4);
         if (len < 16 || off + len > vol->info.mft_record_size) break;
         if (type == kAttrData && rec[off + 9] == 0) {
-            return read_attr_data(vol, rec + off, offset, max_bytes, out_buf, out_read);
+            const uint64_t total_clusters =
+                (vol->info.cluster_size > 0) ? (vol->info.total_bytes / vol->info.cluster_size) : 0;
+            uint8_t blk[4096]{};
+            uint64_t cluster_idx = 0;
+            uint64_t free_cnt = 0;
+            uint64_t byte_off = 0;
+            while (cluster_idx < total_clusters) {
+                size_t rd = 0;
+                if (!read_attr_data(vol, rec + off, byte_off, sizeof(blk), blk, &rd) || rd == 0) break;
+                for (size_t i = 0; i < rd && cluster_idx < total_clusters; ++i) {
+                    const uint8_t b = blk[i];
+                    for (uint8_t bit = 0; bit < 8 && cluster_idx < total_clusters; ++bit, ++cluster_idx) {
+                        if ((b & (1u << bit)) == 0) ++free_cnt;
+                    }
+                }
+                byte_off += rd;
+            }
+            *out_free_clusters = free_cnt;
+            return true;
+        }
+        off += len;
+    }
+    return false;
+}
+
+bool write_resident_file(Volume* vol, const char* path, const void* in_buf, size_t size) {
+    if (!vol || !vol->mounted || !vol->device || !path || (!in_buf && size > 0)) return false;
+    if (vol->device->info().is_read_only()) return false;
+
+    uint64_t file_mft = 0;
+    if (!resolve_path_mft(vol, path, &file_mft)) return false;
+
+    uint8_t rec[kMaxMftRecBytes]{};
+    if (!read_mft_record(vol, file_mft, rec)) return false;
+
+    uint32_t off = rd16(rec + 20);
+    const uint32_t limit = rd32(rec + 24);
+    while (off + 16 <= limit && off + 16 <= vol->info.mft_record_size) {
+        const uint32_t type = rd32(rec + off);
+        if (type == kAttrEnd || type == 0) break;
+        const uint32_t len = rd32(rec + off + 4);
+        if (len < 16 || off + len > vol->info.mft_record_size) break;
+        if (type == kAttrData && rec[off + 9] == 0 && rec[off + 8] == 0) {
+            const uint32_t cur_len = rd32(rec + off + 16);
+            const uint16_t val_off = rd16(rec + off + 20);
+            if (size > cur_len || off + val_off + size > vol->info.mft_record_size) {
+                return false; // Resident overwrite fits existing allocation safely
+            }
+            const auto* src = static_cast<const uint8_t*>(in_buf);
+            for (size_t i = 0; i < size; ++i) rec[off + val_off + i] = src[i];
+            for (size_t i = size; i < cur_len; ++i) rec[off + val_off + i] = 0;
+            rec[off + 16] = static_cast<uint8_t>(size & 0xFFu);
+            rec[off + 17] = static_cast<uint8_t>((size >> 8) & 0xFFu);
+            rec[off + 18] = static_cast<uint8_t>((size >> 16) & 0xFFu);
+            rec[off + 19] = static_cast<uint8_t>((size >> 24) & 0xFFu);
+
+            // Re-apply Update Sequence Array before writing MFT sectors back to disk
+            const uint16_t usa_ofs = rd16(rec + 4);
+            const uint16_t usa_cnt = rd16(rec + 6);
+            const uint16_t usn = static_cast<uint16_t>(rd16(rec + usa_ofs) + 1u);
+            rec[usa_ofs] = static_cast<uint8_t>(usn & 0xFFu);
+            rec[usa_ofs + 1] = static_cast<uint8_t>((usn >> 8) & 0xFFu);
+            for (uint16_t sec = 1; sec < usa_cnt; ++sec) {
+                const size_t fix_off = static_cast<size_t>(sec) * 512u - 2u;
+                rec[usa_ofs + sec * 2u] = rec[fix_off];
+                rec[usa_ofs + sec * 2u + 1] = rec[fix_off + 1];
+                rec[fix_off] = static_cast<uint8_t>(usn & 0xFFu);
+                rec[fix_off + 1] = static_cast<uint8_t>((usn >> 8) & 0xFFu);
+            }
+
+            // Compute MFT record disk byte offset via $MFT record 0 runs (same as read_mft_record)
+            uint8_t mft0[kMaxMftRecBytes]{};
+            const uint64_t mft_byte_off = vol->partition_offset_bytes + vol->info.mft_lcn * vol->info.cluster_size;
+            if (vol->device->read_bytes(mft_byte_off, vol->info.mft_record_size, mft0) != trist::storage::Status::Ok) {
+                return false;
+            }
+            if (!apply_mst_fixup(mft0, vol->info.mft_record_size, kMagicFile)) return false;
+
+            uint32_t moff = rd16(mft0 + 20);
+            const uint32_t mlim = rd32(mft0 + 24);
+            while (moff + 16 <= mlim && moff + 16 <= vol->info.mft_record_size) {
+                const uint32_t mtype = rd32(mft0 + moff);
+                if (mtype == kAttrEnd || mtype == 0) break;
+                const uint32_t mlen = rd32(mft0 + moff + 4);
+                if (mlen < 16) break;
+                if (mtype == kAttrData && mft0[moff + 9] == 0 && mft0[moff + 8] != 0) {
+                    DataRun runs[kMaxRuns]{};
+                    const size_t rc = parse_data_runs(mft0 + moff + rd16(mft0 + moff + 32), mlen - rd16(mft0 + moff + 32), runs);
+                    uint64_t target_off = file_mft * vol->info.mft_record_size;
+                    uint64_t vcn_bytes = 0;
+                    for (size_t r = 0; r < rc; ++r) {
+                        const uint64_t rbytes = runs[r].len_clusters * vol->info.cluster_size;
+                        if (target_off < vcn_bytes + rbytes && runs[r].lcn >= 0) {
+                            const uint64_t disk_off =
+                                vol->partition_offset_bytes +
+                                static_cast<uint64_t>(runs[r].lcn) * vol->info.cluster_size +
+                                (target_off - vcn_bytes);
+                            return vol->device->write_bytes(disk_off, vol->info.mft_record_size, rec) ==
+                                   trist::storage::Status::Ok &&
+                                   vol->device->flush() == trist::storage::Status::Ok;
+                        }
+                        vcn_bytes += rbytes;
+                    }
+                }
+                moff += mlen;
+            }
+            return false;
         }
         off += len;
     }

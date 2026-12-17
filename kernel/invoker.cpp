@@ -5,6 +5,7 @@
 #include "invoker.hpp"
 #include "fs.hpp"
 #include "kernel.hpp"
+#include "pe_loader.hpp"
 #include "texe.hpp"
 
 namespace trist::invoker {
@@ -201,10 +202,22 @@ InvokeResult invoke(const char* name_or_path, const InvokeArgs* args) {
         return res;
     }
 
-    // 1. Check disk/filesystem Ring 3 .texe executable first if it has a valid TEXE v1 binary header
+    // 1. Check disk/filesystem Ring 3 .texe or PE32+ .exe executable first
     if (g_volume && g_volume->mounted) {
         char fs_path[trist::fs::kMaxPathLen]{};
         if (resolve_fs_texe_path(g_volume, name_or_path, fs_path, sizeof(fs_path))) {
+            trist::pe::PeImageInfo pe_info{};
+            if (trist::pe::inspect_file(g_volume, fs_path, &pe_info) == trist::pe::Status::Ok && pe_info.valid) {
+                int32_t code = 0;
+                const trist::pe::Status pest = trist::pe::execute_pe64(
+                    g_volume, fs_path, trist::process_table(), 1, 2, &code);
+                if (pest == trist::pe::Status::Ok) {
+                    res.exit_code = code;
+                    res.handled = true;
+                    res.status = Status::Ok;
+                    return res;
+                }
+            }
             trist::texe::ParsedImageInfo info{};
             if (trist::texe::inspect_file(g_volume, fs_path, false, &info) == trist::texe::Status::Ok &&
                 info.code_size > 0 &&

@@ -127,6 +127,20 @@ void run_codec_self_test() {
     for (size_t i = 0; i < sizeof(u); ++i) { u[i] = 128; v[i] = 128; }
 
     if (trist_codec_i420_to_bgra(y, u, v, W, H, bgra, W * H) == 0) {
+        if (drivers::fb_console::is_active()) {
+            // Blit scaled pixel gradient directly to UEFI GOP / Intel UHD framebuffer
+            static uint32_t scaled[128 * 32]{};
+            for (uint32_t sy = 0; sy < 32; ++sy) {
+                for (uint32_t sx = 0; sx < 128; ++sx) {
+                    scaled[sy * 128 + sx] = 0xFF000000u | bgra[(sy / 8u) * W + (sx / 8u)];
+                }
+            }
+            drivers::fb_console::blit_argb_px(400, 200, 128, 32, scaled);
+            const uint32_t sl = drivers::intel_uhd::read_pipe_scanline();
+            console_write("GOP FB pixel blit complete (Pipe A scanline=");
+            console_write_dec(sl);
+            console_write_line(")");
+        }
         static constexpr char kRamp[] = " .:-=+*#%@";
         console_write_line("I420 -> BGRA software frame preview (16x4):");
         for (uint32_t r = 0; r < H; ++r) {

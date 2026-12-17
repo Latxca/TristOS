@@ -5,6 +5,7 @@
 #include "media.hpp"
 #include "audio.hpp"
 #include "devices.hpp"
+#include "drivers/fb_console.hpp"
 #include "fs.hpp"
 #include "kernel.hpp"
 #include "video.hpp"
@@ -259,9 +260,15 @@ void camera() {
         console_write_line("Camera is disabled or privacy cutoff is ON (toggle in Settings > Security).");
         return;
     }
-    console_write_line("Camera active. Capturing diagnostic frame...");
+    console_write_line("Camera active. Capturing UVC diagnostic frame...");
+    static uint32_t cam_frame[96 * 64]{};
+    char cam_msg[64]{};
+    (void)devices::capture_camera_frame(96, 64, cam_frame, cam_msg, sizeof(cam_msg));
+    if (drivers::fb_console::is_active()) {
+        drivers::fb_console::blit_argb_px(420, 120, 96, 64, cam_frame);
+    }
     (void)audio::play_tone(880, 60);
-    console_write_line("Captured 640x480 NV12 frame.");
+    console_write_line(cam_msg);
 }
 
 } // namespace trist::media

@@ -3,8 +3,9 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "users.hpp"
-#include "kernel.hpp"
 #include "clock.hpp"
+#include "crypto.hpp"
+#include "kernel.hpp"
 #include "storage.hpp"
 
 namespace trist::users {
@@ -93,7 +94,7 @@ bool create(UserDatabase* database, const char* name, const char* display_name, 
     return false;
 }
 
-void run_oobe(UserDatabase* database) {
+void run_oobe(UserDatabase* database, char* out_password, size_t out_cap) {
     char username[24];
     char display_name[32];
     char date_time[32];
@@ -144,6 +145,11 @@ void run_oobe(UserDatabase* database) {
     create(database, username, display_name, true);
     User* created = find(database, username);
     set_password(created, password);
+    if (out_password && out_cap > 0) {
+        copy_text(out_password, password, static_cast<uint32_t>(out_cap));
+    }
+    trist::crypto::secure_zero(password, sizeof(password));
+    trist::crypto::secure_zero(confirmation, sizeof(confirmation));
     database->oobe_complete = 1;
     console_write_line("OOBE complete. Your administrator account is ready.");
 }

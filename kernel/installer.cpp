@@ -321,6 +321,75 @@ void ensure_system_entries(fs::Volume* vol) {
             (void)fs::close(vol, gh);
         }
     }
+    // Minimal real Windows PE32+ (AMD64) executable demo (/Programs/hello_win.exe)
+    {
+        uint8_t pe_img[1024]{};
+        // DOS Header: 'MZ', e_lfanew = 0x40
+        pe_img[0] = 'M'; pe_img[1] = 'Z';
+        pe_img[0x3C] = 0x40;
+        // 'PE\0\0'
+        pe_img[0x40] = 'P'; pe_img[0x41] = 'E';
+        // COFF Header (0x44): Machine=0x8664, Sections=1, OptSize=240, Char=0x0022
+        pe_img[0x44] = 0x64; pe_img[0x45] = 0x86;
+        pe_img[0x46] = 0x01;
+        pe_img[0x54] = 0xF0;
+        pe_img[0x56] = 0x22;
+        // OptionalHeader64 (0x58): Magic=0x020B, Entry=0x1000, ImageBase=0x400000
+        pe_img[0x58] = 0x0B; pe_img[0x59] = 0x02;
+        pe_img[0x69] = 0x10; // Entry RVA 0x00001000 (0x68..0x6B -> 0x69=0x10)
+        pe_img[0x72] = 0x40; // ImageBase 0x00400000 (0x70..0x77)
+        pe_img[0x79] = 0x10; // SectionAlignment 0x1000 (0x78)
+        pe_img[0x7D] = 0x02; // FileAlignment 0x0200 (0x7C)
+        pe_img[0x91] = 0x20; // SizeOfImage 0x2000 (0x90)
+        pe_img[0x95] = 0x02; // SizeOfHeaders 0x0200 (0x94)
+        pe_img[0x9C] = 0x03; // Subsystem CUI (0x9C)
+        pe_img[0xC4] = 0x10; // NumberOfRvaAndSizes = 16 (0xC4)
+        // DataDirectory[1] Import RVA = 0x1100 (0xC8 + 8 = 0xD0)
+        pe_img[0xD0] = 0x00; pe_img[0xD1] = 0x11;
+        pe_img[0xD4] = 0x28; // Size = 40
+        // Section[0] '.text' at 0x148: VSize=0x200, VAddr=0x1000, RawSz=0x200, RawPtr=0x200
+        pe_img[0x148] = '.'; pe_img[0x149] = 't'; pe_img[0x14A] = 'e'; pe_img[0x14B] = 'x'; pe_img[0x14C] = 't';
+        pe_img[0x151] = 0x02; // VirtualSize 0x200
+        pe_img[0x155] = 0x10; // VirtualAddress 0x1000
+        pe_img[0x159] = 0x02; // SizeOfRawData 0x200
+        pe_img[0x15D] = 0x02; // PointerToRawData 0x200
+        pe_img[0x16C] = 0x20; pe_img[0x16F] = 0x60;
+        // Win64 Code at raw 0x200 (RVA 0x1000)
+        static constexpr uint8_t kWinCode[] = {
+            0x48, 0x83, 0xEC, 0x28,
+            0xB9, 0x01, 0x00, 0x00, 0x00,
+            0x48, 0x8D, 0x15, 0x40, 0x00, 0x00, 0x00,
+            0x41, 0xB8, 0x25, 0x00, 0x00, 0x00,
+            0x45, 0x31, 0xC9,
+            0xFF, 0x15, 0x21, 0x01, 0x00, 0x00,
+            0x31, 0xC9,
+            0xFF, 0x15, 0x21, 0x01, 0x00, 0x00,
+            0xEB, 0xFE
+        };
+        for (size_t i = 0; i < sizeof(kWinCode); ++i) pe_img[0x200 + i] = kWinCode[i];
+        static constexpr char kWinMsg[] = "PE32+ Win64 .exe Ring 3 WriteConsole\n";
+        for (size_t i = 0; kWinMsg[i] != '\0'; ++i) pe_img[0x250 + i] = static_cast<uint8_t>(kWinMsg[i]);
+        // Import Descriptor at raw 0x300 (RVA 0x1100): Name=0x1160, FirstThunk=0x1140
+        pe_img[0x30C] = 0x60; pe_img[0x30D] = 0x11;
+        pe_img[0x310] = 0x40; pe_img[0x311] = 0x11;
+        // IAT at raw 0x340 (RVA 0x1140)
+        pe_img[0x340] = 0x70; pe_img[0x341] = 0x11;
+        pe_img[0x348] = 0x82; pe_img[0x349] = 0x11;
+        static constexpr char kDll[] = "KERNEL32.dll";
+        for (size_t i = 0; kDll[i] != '\0'; ++i) pe_img[0x360 + i] = static_cast<uint8_t>(kDll[i]);
+        static constexpr char kImp1[] = "WriteConsoleA";
+        for (size_t i = 0; kImp1[i] != '\0'; ++i) pe_img[0x372 + i] = static_cast<uint8_t>(kImp1[i]);
+        static constexpr char kImp2[] = "ExitProcess";
+        for (size_t i = 0; kImp2[i] != '\0'; ++i) pe_img[0x384 + i] = static_cast<uint8_t>(kImp2[i]);
+
+        fs::FileHandle* eh = nullptr;
+        if (fs::open(vol, "/Programs/hello_win.exe",
+                     fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &eh) == fs::Status::Ok) {
+            size_t ew = 0;
+            (void)fs::write(vol, eh, sizeof(pe_img), pe_img, &ew);
+            (void)fs::close(vol, eh);
+        }
+    }
     (void)fs::sync(vol);
 }
 

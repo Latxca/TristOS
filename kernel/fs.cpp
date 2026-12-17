@@ -3,7 +3,10 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "fs.hpp"
+#include "c_runtime.h"
+#include "crypto.hpp"
 #include "partitions.hpp"
+#include "security_vault.hpp"
 
 namespace trist::fs {
 
@@ -11,6 +14,50 @@ namespace {
 
 inline constexpr uint64_t kSuperblockOffset = 0;
 inline constexpr uint64_t kDefaultDataStartOffset = sizeof(uint32_t) * 8 + sizeof(FileRecord) * kMaxFileRecords + 512;
+inline constexpr uint64_t kJournalOffset = sizeof(uint32_t) * 8 + sizeof(FileRecord) * kMaxFileRecords;
+inline constexpr uint32_t kJournalMagic = 0x54524A4Cu; // "TRJL"
+inline constexpr const char* kAclDbPath = "/TristOS/Config/acls.db";
+
+enum class JournalOp : uint32_t {
+    None = 0,
+    Write = 1,
+    Create = 2,
+    Rename = 3,
+    Delete = 4,
+    SetAttr = 5,
+};
+
+struct JournalSector {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t seq_id;
+    uint32_t state; // 0 = Clean, 2 = Committed pending metadata sync
+    uint32_t op;
+    uint32_t target_inode;
+    uint32_t reserved0;
+    uint64_t size_bytes;
+    uint64_t next_data_offset;
+    uint8_t encrypted;
+    uint8_t system_sealed;
+    uint8_t reserved1[6];
+    char name_snap[kMaxNameLen];
+    uint32_t crc32;
+    uint8_t padding[512 - 116];
+} __attribute__((packed));
+static_assert(sizeof(JournalSector) == 512, "JournalSector must fit cleanly in 512 bytes");
+
+struct AclDbBlob {
+    uint32_t magic;   // 0x5441434Cu "TACL"
+    uint32_t version; // 1
+    AclEntry entries[kMaxAclEntries];
+};
+
+uint64_t g_journal_seq = 0;
+uint64_t g_journal_replays = 0;
+uint32_t g_eff_uid = 0;
+uint32_t g_eff_gid = 0;
+AclEntry g_acls[kMaxAclEntries]{};
+bool g_acls_loaded = false;
 
 size_t cstr_len(const char* s) {
     if (!s) {
@@ -201,6 +248,63 @@ struct ImageHeader {
     uint64_t next_data_offset;
 };
 
+void flush_journal_sector(Volume* vol, JournalOp op, const FileRecord* rec, uint32_t state) {
+    if (!vol || !vol->device || vol->device->info().is_read_only()) return;
+    if (vol->base_offset + kJournalOffset + sizeof(JournalSector) > vol->device->info().total_bytes()) return;
+
+    JournalSector js{};
+    js.magic = kJournalMagic;
+    js.version = 1;
+    js.seq_id = (state == 0) ? g_journal_seq : ++g_journal_seq;
+    js.state = state;
+    js.op = static_cast<uint32_t>(op);
+    js.next_data_offset = vol->next_data_offset;
+    if (rec != nullptr) {
+        js.target_inode = rec->inode;
+        js.size_bytes = rec->size_bytes;
+        js.encrypted = rec->encrypted ? 1 : 0;
+        js.system_sealed = rec->system_sealed ? 1 : 0;
+        cstr_copy_trunc(js.name_snap, kMaxNameLen, rec->name);
+    }
+    js.crc32 = trist_c_crc32(&js, offsetof(JournalSector, crc32));
+    (void)vol->device->write_bytes(vol->base_offset + kJournalOffset, sizeof(js), &js);
+}
+
+void replay_journal_if_pending(Volume* vol) {
+    if (!vol || !vol->device) return;
+    if (vol->base_offset + kJournalOffset + sizeof(JournalSector) > vol->device->info().total_bytes()) return;
+
+    JournalSector js{};
+    if (vol->device->read_bytes(vol->base_offset + kJournalOffset, sizeof(js), &js) != trist::storage::Status::Ok) {
+        return;
+    }
+    if (js.magic != kJournalMagic || js.version != 1) return;
+    const uint32_t calc = trist_c_crc32(&js, offsetof(JournalSector, crc32));
+    if (calc != js.crc32) return;
+    if (js.seq_id > g_journal_seq) g_journal_seq = js.seq_id;
+    if (js.state != 2u) return; // Clean
+
+    FileRecord* rec = find_by_inode_mut(vol, js.target_inode);
+    if (rec != nullptr) {
+        const JournalOp jop = static_cast<JournalOp>(js.op);
+        if (jop == JournalOp::Delete) {
+            rec->in_use = false;
+            if (vol->record_count > 0) --vol->record_count;
+        } else {
+            rec->size_bytes = js.size_bytes;
+            rec->encrypted = (js.encrypted != 0);
+            rec->system_sealed = (js.system_sealed != 0);
+            if (js.name_snap[0] != '\0') cstr_copy_trunc(rec->name, kMaxNameLen, js.name_snap);
+            stamp_record_signature(*rec);
+        }
+        if (js.next_data_offset > vol->next_data_offset) {
+            vol->next_data_offset = js.next_data_offset;
+        }
+        vol->dirty = true;
+        ++g_journal_replays;
+    }
+}
+
 Status persist_metadata(Volume* vol) {
     if (!vol) {
         return Status::InvalidArg;
@@ -235,6 +339,7 @@ Status persist_metadata(Volume* vol) {
         return Status::IoError;
     }
 
+    flush_journal_sector(vol, JournalOp::None, nullptr, 0);
     vol->dirty = false;
     return Status::Ok;
 }
@@ -274,6 +379,10 @@ Status load_metadata_at(Volume* vol, uint64_t base_offset) {
                                 ? hdr.next_data_offset
                                 : kDefaultDataStartOffset;
     vol->dirty = false;
+    replay_journal_if_pending(vol);
+    if (vol->dirty) {
+        (void)persist_metadata(vol);
+    }
     return Status::Ok;
 }
 
@@ -322,7 +431,74 @@ Status create_entry_internal(Volume* vol,
     cstr_copy_trunc(rec->name, kMaxNameLen, name);
     stamp_record_signature(*rec);
     vol->dirty = true;
+    flush_journal_sector(vol, JournalOp::Create, rec, 2);
     return Status::Ok;
+}
+
+bool starts_with_ci_path(const char* path, const char* prefix) {
+    if (!path || !prefix) return false;
+    for (size_t i = 0; prefix[i] != '\0'; ++i) {
+        char a = path[i];
+        char b = prefix[i];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+void build_file_nonce(const FileRecord& rec, uint8_t nonce[12]) {
+    const uint32_t ino = rec.inode;
+    const uint32_t tag = 0x54524953u; // "TRIS"
+    const uint32_t uid = rec.owner_uid ^ 0xA55A3C3Cu;
+    nonce[0] = static_cast<uint8_t>(ino & 0xFFu);
+    nonce[1] = static_cast<uint8_t>((ino >> 8) & 0xFFu);
+    nonce[2] = static_cast<uint8_t>((ino >> 16) & 0xFFu);
+    nonce[3] = static_cast<uint8_t>((ino >> 24) & 0xFFu);
+    nonce[4] = static_cast<uint8_t>(tag & 0xFFu);
+    nonce[5] = static_cast<uint8_t>((tag >> 8) & 0xFFu);
+    nonce[6] = static_cast<uint8_t>((tag >> 16) & 0xFFu);
+    nonce[7] = static_cast<uint8_t>((tag >> 24) & 0xFFu);
+    nonce[8] = static_cast<uint8_t>(uid & 0xFFu);
+    nonce[9] = static_cast<uint8_t>((uid >> 8) & 0xFFu);
+    nonce[10] = static_cast<uint8_t>((uid >> 16) & 0xFFu);
+    nonce[11] = static_cast<uint8_t>((uid >> 24) & 0xFFu);
+}
+
+void crypt_at_offset(const FileRecord& rec, const uint8_t key[32], uint64_t offset, uint8_t* data, size_t len) {
+    if (!data || len == 0) return;
+    uint8_t nonce[12]{};
+    build_file_nonce(rec, nonce);
+
+    uint32_t block_idx = static_cast<uint32_t>(offset / 64ULL);
+    const size_t skip = static_cast<size_t>(offset % 64ULL);
+    size_t done = 0;
+
+    if (skip > 0) {
+        uint8_t block_buf[64]{};
+        const size_t first_take = (64u - skip < len) ? (64u - skip) : len;
+        for (size_t i = 0; i < first_take; ++i) {
+            block_buf[skip + i] = data[i];
+        }
+        crypto::ChaCha20 ch{};
+        ch.init(key, block_idx, nonce);
+        ch.crypt(block_buf, 64);
+        ch.wipe();
+        for (size_t i = 0; i < first_take; ++i) {
+            data[i] = block_buf[skip + i];
+        }
+        crypto::secure_zero(block_buf, sizeof(block_buf));
+        done += first_take;
+        ++block_idx;
+    }
+
+    if (done < len) {
+        crypto::ChaCha20 ch{};
+        ch.init(key, block_idx, nonce);
+        ch.crypt(data + done, len - done);
+        ch.wipe();
+    }
+    crypto::secure_zero(nonce, sizeof(nonce));
 }
 
 } // namespace
@@ -599,6 +775,7 @@ Status rename_entry(Volume* vol, const char* path, const char* new_name) {
     const FileRecord* found = find_path(vol, path);
     if (!found) return Status::NotFound;
     if (found->inode == kRootInode || found->system_sealed) return Status::AccessDenied;
+    if (found->encrypted && !security::is_afu()) return Status::KeyLocked;
     if (find_record_const(vol, found->parent_inode, new_name) != nullptr) return Status::AlreadyExists;
 
     FileRecord* rec = find_by_inode_mut(vol, found->inode);
@@ -606,6 +783,7 @@ Status rename_entry(Volume* vol, const char* path, const char* new_name) {
     cstr_copy_trunc(rec->name, kMaxNameLen, new_name);
     stamp_record_signature(*rec);
     vol->dirty = true;
+    flush_journal_sector(vol, JournalOp::Rename, rec, 2);
     return Status::Ok;
 }
 
@@ -615,6 +793,7 @@ Status delete_entry(Volume* vol, const char* path) {
     const FileRecord* found = find_path(vol, path);
     if (!found) return Status::NotFound;
     if (found->inode == kRootInode || found->system_sealed) return Status::AccessDenied;
+    if (found->encrypted && !security::is_afu()) return Status::KeyLocked;
     if (found->type == EntryType::Directory) {
         for (size_t i = 0; i < kMaxFileRecords; ++i) {
             if (vol->records[i].in_use && vol->records[i].parent_inode == found->inode) {
@@ -627,8 +806,125 @@ Status delete_entry(Volume* vol, const char* path) {
     rec->in_use = false;
     if (vol->record_count > 0) --vol->record_count;
     vol->dirty = true;
+    flush_journal_sector(vol, JournalOp::Delete, rec, 2);
     return Status::Ok;
 }
+
+Status set_encrypted(Volume* vol, const char* path, bool encrypted) {
+    if (!vol || !path) return Status::InvalidArg;
+    if (!vol->mounted) return Status::NotMounted;
+    const FileRecord* found = find_path(vol, path);
+    if (!found) return Status::NotFound;
+    FileRecord* rec = find_by_inode_mut(vol, found->inode);
+    if (!rec) return Status::NotFound;
+    rec->encrypted = encrypted;
+    stamp_record_signature(*rec);
+    vol->dirty = true;
+    flush_journal_sector(vol, JournalOp::SetAttr, rec, 2);
+    return Status::Ok;
+}
+
+void set_effective_identity(uint32_t uid, uint32_t gid) {
+    g_eff_uid = uid;
+    g_eff_gid = gid;
+}
+
+bool load_acls(Volume* vol) {
+    if (!vol || !vol->mounted) return false;
+    g_acls_loaded = true;
+    mem_zero(g_acls, sizeof(g_acls));
+    const FileRecord* rec = find_path(vol, kAclDbPath);
+    if (!rec) return false;
+    AclDbBlob blob{};
+    size_t rd = 0;
+    if (read_file_bytes(vol, kAclDbPath, 0, sizeof(blob), &blob, &rd) != Status::Ok || rd != sizeof(blob)) {
+        return false;
+    }
+    if (blob.magic != 0x5441434Cu || blob.version != 1) return false;
+    for (size_t i = 0; i < kMaxAclEntries; ++i) g_acls[i] = blob.entries[i];
+    return true;
+}
+
+bool save_acls(Volume* vol) {
+    if (!vol || !vol->mounted) return false;
+    AclDbBlob blob{};
+    blob.magic = 0x5441434Cu;
+    blob.version = 1;
+    for (size_t i = 0; i < kMaxAclEntries; ++i) blob.entries[i] = g_acls[i];
+    FileHandle* h = nullptr;
+    if (open(vol, kAclDbPath, OpenFlags::Write | OpenFlags::Create | OpenFlags::Truncate, &h) != Status::Ok) {
+        return false;
+    }
+    size_t wr = 0;
+    const Status st = write(vol, h, sizeof(blob), &blob, &wr);
+    (void)close(vol, h);
+    (void)sync(vol);
+    return st == Status::Ok && wr == sizeof(blob);
+}
+
+bool check_acl(const Volume* vol, const FileRecord* record, uint32_t uid, uint32_t gid, uint8_t req_mask) {
+    if (!vol || !record) return false;
+    if (uid == 0) return true; // Kernel / SYSTEM root bypass
+    if (!g_acls_loaded && find_path(vol, kAclDbPath) != nullptr) {
+        // Defer disk load outside const helper if not loaded yet; fallback to record owner/world
+    }
+    uint8_t allowed = 0;
+    uint8_t denied = 0;
+    bool has_explicit = false;
+    for (size_t i = 0; i < kMaxAclEntries; ++i) {
+        if (!g_acls[i].in_use || g_acls[i].inode != record->inode) continue;
+        if (g_acls[i].uid == uid || g_acls[i].gid == gid || g_acls[i].uid == 0xFFFFFFFFu) {
+            has_explicit = true;
+            allowed |= g_acls[i].allow_mask;
+            denied |= g_acls[i].deny_mask;
+        }
+    }
+    if ((denied & req_mask) != 0) return false;
+    if (has_explicit) return (allowed & req_mask) == req_mask;
+
+    if (record->owner_uid == uid || record->group_gid == gid) return true;
+    if (record->world_readable && req_mask == kAclRead) return true;
+    return false;
+}
+
+Status set_acl(Volume* vol, const char* path, uint32_t uid, uint32_t gid, uint8_t allow_mask, uint8_t deny_mask) {
+    if (!vol || !path) return Status::InvalidArg;
+    if (!vol->mounted) return Status::NotMounted;
+    if (!g_acls_loaded) (void)load_acls(vol);
+    const FileRecord* rec = find_path(vol, path);
+    if (!rec) return Status::NotFound;
+
+    int free_idx = -1;
+    for (size_t i = 0; i < kMaxAclEntries; ++i) {
+        if (g_acls[i].in_use && g_acls[i].inode == rec->inode && g_acls[i].uid == uid && g_acls[i].gid == gid) {
+            g_acls[i].allow_mask = allow_mask;
+            g_acls[i].deny_mask = deny_mask;
+            (void)save_acls(vol);
+            return Status::Ok;
+        }
+        if (!g_acls[i].in_use && free_idx < 0) free_idx = static_cast<int>(i);
+    }
+    if (free_idx < 0) return Status::TableFull;
+    g_acls[free_idx] = {rec->inode, uid, gid, allow_mask, deny_mask, 1, 0};
+    (void)save_acls(vol);
+    return Status::Ok;
+}
+
+size_t list_acls(const Volume* vol, const char* path, AclEntry* out_entries, size_t max_entries) {
+    if (!vol || !path || !out_entries || max_entries == 0) return 0;
+    const FileRecord* rec = find_path(vol, path);
+    if (!rec) return 0;
+    size_t n = 0;
+    for (size_t i = 0; i < kMaxAclEntries && n < max_entries; ++i) {
+        if (g_acls[i].in_use && g_acls[i].inode == rec->inode) {
+            out_entries[n++] = g_acls[i];
+        }
+    }
+    return n;
+}
+
+uint64_t journal_seq_count() { return g_journal_seq; }
+uint64_t journal_replay_count() { return g_journal_replays; }
 
 Status open(Volume* vol, const char* path, OpenFlags flags, FileHandle** out_handle) {
     if (!vol || !path || !out_handle) {
@@ -692,13 +988,38 @@ Status open(Volume* vol, const char* path, OpenFlags flags, FileHandle** out_han
         if (!existing) {
             return Status::IoError;
         }
+        if ((starts_with_ci_path(path, "/users/") || starts_with_ci_path(path, "/programdata/")) &&
+            (security::is_afu() || security::has_keybag())) {
+            if (!security::is_afu()) {
+                return Status::KeyLocked;
+            }
+            if (FileRecord* new_mut = find_by_inode_mut(vol, existing->inode)) {
+                new_mut->encrypted = true;
+                stamp_record_signature(*new_mut);
+                vol->dirty = true;
+            }
+        }
     }
 
     if (existing->type == EntryType::Directory) {
         return Status::IsADirectory;
     }
+    if (existing->encrypted && !security::is_afu()) {
+        return Status::KeyLocked;
+    }
     if (existing->system_sealed && has_flag(flags, OpenFlags::Write)) {
         return Status::AccessDenied;
+    }
+    if (!g_acls_loaded && find_path(vol, kAclDbPath) != nullptr && !cstr_eq(path, kAclDbPath)) {
+        (void)load_acls(vol);
+    }
+    if (!cstr_eq(path, kAclDbPath)) {
+        uint8_t req_acl = 0;
+        if (has_flag(flags, OpenFlags::Read)) req_acl |= kAclRead;
+        if (has_flag(flags, OpenFlags::Write)) req_acl |= kAclWrite;
+        if (req_acl != 0 && !check_acl(vol, existing, g_eff_uid, g_eff_gid, req_acl)) {
+            return Status::AccessDenied;
+        }
     }
 
     FileRecord* rec_mut = find_by_inode_mut(vol, existing->inode);
@@ -745,7 +1066,12 @@ Status read(Volume* vol, FileHandle* handle, size_t size, void* out_buf, size_t*
     if (!rec) {
         return Status::NotFound;
     }
+    uint8_t fmek[32]{};
+    if (rec->encrypted && !security::copy_fmek_if_afu(fmek)) {
+        return Status::KeyLocked;
+    }
     if (handle->position >= rec->size_bytes || size == 0) {
+        crypto::secure_zero(fmek, sizeof(fmek));
         return Status::Ok;
     }
 
@@ -756,11 +1082,17 @@ Status read(Volume* vol, FileHandle* handle, size_t size, void* out_buf, size_t*
         trist::storage::Status st =
             vol->device->read_bytes(vol->base_offset + rec->data_offset + handle->position, to_read, out_buf);
         if (st != trist::storage::Status::Ok) {
+            crypto::secure_zero(fmek, sizeof(fmek));
             return Status::IoError;
         }
     } else {
         mem_zero(out_buf, to_read);
     }
+
+    if (rec->encrypted) {
+        crypt_at_offset(*rec, fmek, handle->position, static_cast<uint8_t*>(out_buf), to_read);
+    }
+    crypto::secure_zero(fmek, sizeof(fmek));
 
     handle->position += to_read;
     if (out_read) {
@@ -795,18 +1127,44 @@ Status write(Volume* vol, FileHandle* handle, size_t size, const void* in_buf, s
     }
 
     const uint64_t write_offset = has_flag(handle->flags, OpenFlags::Append) ? rec->size_bytes : handle->position;
+    uint8_t fmek[32]{};
+    if (rec->encrypted && !security::copy_fmek_if_afu(fmek)) {
+        return Status::KeyLocked;
+    }
     if (size > 0) {
         if (vol->device != nullptr) {
             const uint64_t end_addr = vol->base_offset + rec->data_offset + write_offset + size;
             if (end_addr > vol->device->info().total_bytes()) {
+                crypto::secure_zero(fmek, sizeof(fmek));
                 return Status::NoSpace;
             }
-            trist::storage::Status st =
-                vol->device->write_bytes(vol->base_offset + rec->data_offset + write_offset, size, in_buf);
-            if (st != trist::storage::Status::Ok) {
-                return Status::IoError;
+            if (rec->encrypted) {
+                const auto* src = static_cast<const uint8_t*>(in_buf);
+                uint8_t chunk[512]{};
+                size_t done = 0;
+                while (done < size) {
+                    const size_t n = (size - done > sizeof(chunk)) ? sizeof(chunk) : (size - done);
+                    for (size_t i = 0; i < n; ++i) chunk[i] = src[done + i];
+                    crypt_at_offset(*rec, fmek, write_offset + done, chunk, n);
+                    trist::storage::Status st =
+                        vol->device->write_bytes(vol->base_offset + rec->data_offset + write_offset + done, n, chunk);
+                    if (st != trist::storage::Status::Ok) {
+                        crypto::secure_zero(chunk, sizeof(chunk));
+                        crypto::secure_zero(fmek, sizeof(fmek));
+                        return Status::IoError;
+                    }
+                    done += n;
+                }
+                crypto::secure_zero(chunk, sizeof(chunk));
+            } else {
+                trist::storage::Status st =
+                    vol->device->write_bytes(vol->base_offset + rec->data_offset + write_offset, size, in_buf);
+                if (st != trist::storage::Status::Ok) {
+                    return Status::IoError;
+                }
             }
         }
+        crypto::secure_zero(fmek, sizeof(fmek));
         handle->position = write_offset + size;
         if (handle->position > rec->size_bytes) {
             rec->size_bytes = handle->position;
@@ -816,6 +1174,7 @@ Status write(Volume* vol, FileHandle* handle, size_t size, const void* in_buf, s
         }
         stamp_record_signature(*rec);
         vol->dirty = true;
+        flush_journal_sector(vol, JournalOp::Write, rec, 2);
     }
 
     if (out_written) {
@@ -888,6 +1247,7 @@ const char* status_to_string(Status status) {
         case Status::BadSignature:  return "BadSignature";
         case Status::TableFull:     return "TableFull";
         case Status::Unsupported:   return "Unsupported";
+        case Status::KeyLocked:     return "KeyLocked (BFU - Unlock required)";
         default:                    return "Unknown";
     }
 }

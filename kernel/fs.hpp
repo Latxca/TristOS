@@ -18,6 +18,22 @@ inline constexpr size_t kMaxPathLen = 256;
 inline constexpr size_t kMaxFileRecords = 256;
 inline constexpr size_t kMaxOpenHandles = 64;
 inline constexpr size_t kSignatureSize = 32;
+inline constexpr size_t kMaxAclEntries = 64;
+
+inline constexpr uint8_t kAclRead   = 1u << 0;
+inline constexpr uint8_t kAclWrite  = 1u << 1;
+inline constexpr uint8_t kAclExec   = 1u << 2;
+inline constexpr uint8_t kAclDelete = 1u << 3;
+
+struct AclEntry {
+    uint32_t inode;
+    uint32_t uid;
+    uint32_t gid;
+    uint8_t allow_mask;
+    uint8_t deny_mask;
+    uint8_t in_use;
+    uint8_t reserved;
+};
 inline constexpr uint32_t kVolumeMagic = 0x54525354u; // "TRST"
 inline constexpr uint64_t kInstalledPartitionOffset = 512ULL * 512ULL; // LBA 512 (leaves LBA 0..511 for boot+kernel)
 
@@ -35,7 +51,8 @@ enum class Status : uint8_t {
     IoError,
     BadSignature,
     TableFull,
-    Unsupported
+    Unsupported,
+    KeyLocked
 };
 
 enum class EntryType : uint8_t {
@@ -146,6 +163,17 @@ const FileRecord* find_path(const Volume* vol, const char* path);
 bool verify_signature(const Volume* vol, const FileRecord* record);
 Status rename_entry(Volume* vol, const char* path, const char* new_name);
 Status delete_entry(Volume* vol, const char* path);
+Status set_encrypted(Volume* vol, const char* path, bool encrypted);
+
+// Durable ACL storage & enforcement (/TristOS/Config/acls.db) and WAL telemetry
+void set_effective_identity(uint32_t uid, uint32_t gid);
+Status set_acl(Volume* vol, const char* path, uint32_t uid, uint32_t gid, uint8_t allow_mask, uint8_t deny_mask);
+bool check_acl(const Volume* vol, const FileRecord* record, uint32_t uid, uint32_t gid, uint8_t req_mask);
+size_t list_acls(const Volume* vol, const char* path, AclEntry* out_entries, size_t max_entries);
+bool load_acls(Volume* vol);
+bool save_acls(Volume* vol);
+uint64_t journal_seq_count();
+uint64_t journal_replay_count();
 
 // Handle-based file read/write/seek/close for binaries (.texe) and data files
 Status open(Volume* vol, const char* path, OpenFlags flags, FileHandle** out_handle);

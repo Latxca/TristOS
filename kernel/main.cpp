@@ -36,6 +36,7 @@
 #include "pcb.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
+#include "security_vault.hpp"
 #include "services.hpp"
 #include "settings.hpp"
 #include "shell.hpp"
@@ -263,45 +264,79 @@ static void wait_any_key_impl() {
 }
 
 static void power_off_impl() {
-    console_write_line("Flushing filesystem and powering off...");
+    console_write_line("Purging encryption keys from RAM, flushing FS, and powering off...");
     (void)fs::sync(&g_volume);
+    security::purge_keys_to_bfu();
     drivers::power::acpi_power_off();
 }
 
 static void security_menu() {
     console_write_line("");
     console_write_line("=== Control-Alt-Delete Security Options ===");
-    console_write_line("  l - lock workstation");
-    console_write_line("  s - sign out and reset session");
-    console_write_line("  p - power off");
+    console_write_line("  l - lock workstation (AFU: keep FS keys in RAM for apps)");
+    console_write_line("  b - lock & PURGE FS encryption keys from RAM (BFU mode)");
+    console_write_line("  s - sign out and purge keys to BFU");
+    console_write_line("  p - power off (purge keys + ACPI S5)");
     console_write_line("  c - cancel");
     console_write("cad> ");
     char choice[8];
     console_read_line(choice, sizeof(choice), true);
     if (choice[0] == 'l') lock_screen();
-    else if (choice[0] == 's') {
-        console_write_line("Signed out; non-SYSTEM processes terminated.");
+    else if (choice[0] == 'b') {
+        security::purge_keys_to_bfu();
+        lock_screen();
+    } else if (choice[0] == 's') {
+        security::purge_keys_to_bfu();
+        console_write_line("Signed out; encryption keys purged -> BFU mode.");
         lock_screen();
     } else if (choice[0] == 'p') {
         power_off_impl();
     }
 }
 
+static bool same_ci_3(const char* a, const char* b) {
+    if (!a || !b) return false;
+    size_t i = 0;
+    while (a[i] != '\0' && b[i] != '\0') {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+        ++i;
+    }
+    return a[i] == b[i];
+}
+
 void lock_screen() {
     console_write_line("+---------------- locksystem.texe ----------------+");
+    if (security::is_afu()) {
+        security::set_screen_locked(true);
+    }
+    console_write("Vault Mode: ");
+    console_write_line(security::is_bfu()
+                           ? "BFU (FS encryption keys PURGED from RAM)"
+                           : "AFU (FS keys kept in RAM so apps keep working)");
     if (g_active_user == nullptr) {
         console_write_line("No active user account; session unlocked.");
         return;
     }
     for (;;) {
-        console_write("Workstation locked for ");
+        console_write("Workstation locked [");
+        console_write(security::mode_name());
+        console_write("] for ");
         console_write_line(g_active_user->display_name);
-        console_write("Enter password to unlock (or blank to switch user): ");
-        char pw[64];
+        console_write("Password (blank=switch user, 'bfu'=purge FS keys): ");
+        char pw[64]{};
         console_read_line(pw, sizeof(pw), false);
+        if (same_ci_3(pw, "bfu")) {
+            crypto::secure_zero(pw, sizeof(pw));
+            security::purge_keys_to_bfu();
+            console_write_line("FMEK purged from RAM -> now in BFU mode.");
+            continue;
+        }
         if (pw[0] == '\0') {
             console_write("Username: ");
-            char uname[24];
+            char uname[24]{};
             console_read_line(uname, sizeof(uname), true);
             users::User* found = users::find(&g_user_db, uname);
             if (!found) {
@@ -311,15 +346,35 @@ void lock_screen() {
             console_write("Password: ");
             console_read_line(pw, sizeof(pw), false);
             if (users::verify_password(found, pw)) {
+                if (security::is_bfu()) {
+                    if (!security::unlock_first(&g_volume, pw)) {
+                        crypto::secure_zero(pw, sizeof(pw));
+                        console_write_line("Failed to unwrap FS keybag.");
+                        continue;
+                    }
+                }
+                crypto::secure_zero(pw, sizeof(pw));
+                security::set_screen_locked(false);
                 g_active_user = found;
-                console_write("Welcome back, ");
+                console_write("Unlocked (AFU) - Welcome back, ");
                 console_write_line(g_active_user->display_name);
                 return;
             }
+            crypto::secure_zero(pw, sizeof(pw));
         } else if (users::verify_password(g_active_user, pw)) {
-            console_write_line("Unlocked.");
+            if (security::is_bfu()) {
+                if (!security::unlock_first(&g_volume, pw)) {
+                    crypto::secure_zero(pw, sizeof(pw));
+                    console_write_line("Failed to unwrap FS keybag.");
+                    continue;
+                }
+            }
+            crypto::secure_zero(pw, sizeof(pw));
+            security::set_screen_locked(false);
+            console_write_line("Unlocked -> AFU active (FS keys in RAM).");
             return;
         }
+        crypto::secure_zero(pw, sizeof(pw));
         console_write_line("Incorrect password.");
     }
 }
@@ -329,10 +384,11 @@ static void change_password() {
         console_write_line("No active user.");
         return;
     }
-    char old_pw[64], new_pw[64], confirm[64];
+    char old_pw[64]{}, new_pw[64]{}, confirm[64]{};
     console_write("Current password: ");
     console_read_line(old_pw, sizeof(old_pw), false);
     if (!users::verify_password(g_active_user, old_pw)) {
+        crypto::secure_zero(old_pw, sizeof(old_pw));
         console_write_line("Current password incorrect.");
         return;
     }
@@ -343,13 +399,20 @@ static void change_password() {
     size_t i = 0;
     while (new_pw[i] != '\0' && new_pw[i] == confirm[i]) ++i;
     if (new_pw[0] == '\0' || new_pw[i] != confirm[i]) {
+        crypto::secure_zero(old_pw, sizeof(old_pw));
+        crypto::secure_zero(new_pw, sizeof(new_pw));
+        crypto::secure_zero(confirm, sizeof(confirm));
         console_write_line("Passwords do not match or empty.");
         return;
     }
     if (users::set_password(g_active_user, new_pw)) {
+        (void)security::rekey_password(&g_volume, old_pw, new_pw);
         (void)users::save_database(&g_volume, &g_user_db);
-        console_write_line("Password updated and persisted.");
+        console_write_line("Password and FS keybag updated and persisted.");
     }
+    crypto::secure_zero(old_pw, sizeof(old_pw));
+    crypto::secure_zero(new_pw, sizeof(new_pw));
+    crypto::secure_zero(confirm, sizeof(confirm));
 }
 
 void explorer() {
@@ -384,7 +447,13 @@ static int32_t app_telephone(const invoker::InvokeArgs*) {
     return 0;
 }
 static int32_t app_certmgr(const invoker::InvokeArgs*) { certs::certmgr_ui(&g_certificate_store); return 0; }
-static int32_t app_locksystem(const invoker::InvokeArgs*) { lock_screen(); return 0; }
+static int32_t app_locksystem(const invoker::InvokeArgs* args) {
+    if (args != nullptr && args->argc > 1 && args->argv[1] != nullptr && same_ci_3(args->argv[1], "bfu")) {
+        security::purge_keys_to_bfu();
+    }
+    lock_screen();
+    return 0;
+}
 static int32_t app_settings(const invoker::InvokeArgs*) { settings_app(); return 0; }
 static int32_t app_explorer(const invoker::InvokeArgs*) { ui::run_tristexplorer_shell(); return 0; }
 static int32_t app_systemui(const invoker::InvokeArgs*) { ui::run_systemui(); return 0; }
@@ -639,6 +708,9 @@ extern "C" void _start(uint64_t boot_info_ptr) {
         g_active_user = users::find(&g_user_db, "liveuser");
         users::set_password(g_active_user, "tristos");
         g_user_db.oobe_complete = 1;
+        security::init_bfu(&g_volume);
+        (void)security::provision_keybag(&g_volume, "tristos");
+        console_write_line("Security Vault: Lite Mode AFU active (run 'LOCK bfu' to test BFU purge).");
     } else {
         // Installed mode: locate and mount the internal HDD/SSD containing TristOS
         storage::BlockDevice* boot_vol_dev = nullptr;
@@ -678,6 +750,8 @@ extern "C" void _start(uint64_t boot_info_ptr) {
             }
         }
         fsio::bind_volume(&g_volume);
+        // Boot / restart always begins in BFU with FS keys purged from RAM
+        security::init_bfu(&g_volume);
 
         const fs::FileRecord* signed_system = fs::find_path(&g_volume, "/TristOS/System504/locksystem.texe");
         if (signed_system != nullptr && fs::verify_signature(&g_volume, signed_system)) {
@@ -687,14 +761,50 @@ extern "C" void _start(uint64_t boot_info_ptr) {
         }
 
         if (!users::load_database(&g_volume, &g_user_db)) {
-            users::run_oobe(&g_user_db);
+            char oobe_pw[64]{};
+            users::run_oobe(&g_user_db, oobe_pw, sizeof(oobe_pw));
             (void)users::save_database(&g_volume, &g_user_db);
-        }
-
-        for (uint32_t i = 1; i < users::kMaxUsers; ++i) {
-            if (g_user_db.accounts[i].enabled && !g_user_db.accounts[i].hidden) {
-                g_active_user = &g_user_db.accounts[i];
-                break;
+            (void)security::provision_keybag(&g_volume, oobe_pw);
+            crypto::secure_zero(oobe_pw, sizeof(oobe_pw));
+            for (uint32_t i = 1; i < users::kMaxUsers; ++i) {
+                if (g_user_db.accounts[i].enabled && !g_user_db.accounts[i].hidden) {
+                    g_active_user = &g_user_db.accounts[i];
+                    break;
+                }
+            }
+        } else {
+            for (uint32_t i = 1; i < users::kMaxUsers; ++i) {
+                if (g_user_db.accounts[i].enabled && !g_user_db.accounts[i].hidden) {
+                    g_active_user = &g_user_db.accounts[i];
+                    break;
+                }
+            }
+            console_write_line("");
+            console_write_line("============================================================");
+            console_write_line("  TristOS Security: BEFORE FIRST UNLOCK (BFU MODE)");
+            console_write_line("  Filesystem encryption keys are PURGED from RAM.");
+            console_write_line("  Apps & encrypted user files stay sealed until First Unlock.");
+            console_write_line("============================================================");
+            for (;;) {
+                console_write("First Unlock [");
+                console_write(g_active_user ? g_active_user->display_name : "user");
+                console_write("] password (or type 'bfu' for restricted shell): ");
+                char pw[64]{};
+                console_read_line(pw, sizeof(pw), false);
+                if (same_ci_3(pw, "bfu")) {
+                    crypto::secure_zero(pw, sizeof(pw));
+                    console_write_line("Staying in BFU mode (keys purged). Encrypted files are KeyLocked.");
+                    break;
+                }
+                if (g_active_user != nullptr && users::verify_password(g_active_user, pw)) {
+                    if (security::unlock_first(&g_volume, pw)) {
+                        crypto::secure_zero(pw, sizeof(pw));
+                        console_write_line("First Unlock accepted -> AFU mode active (FS keys in RAM).");
+                        break;
+                    }
+                }
+                crypto::secure_zero(pw, sizeof(pw));
+                console_write_line("Unlock failed. Incorrect password.");
             }
         }
     }
@@ -721,9 +831,13 @@ extern "C" void _start(uint64_t boot_info_ptr) {
 
     setup_application_ui();
     store_ota::init();
-    services::log_event("tristexplorer", services::EventSeverity::Info, "Launching Desktop Shell & Window Manager");
-    ui::run_tristexplorer_shell();
-    console_write_line("Returned to tristcmd. Type DESKTOP or EXPLORER to reopen UI, or HELP for commands.");
+    if (security::is_afu()) {
+        services::log_event("tristexplorer", services::EventSeverity::Info, "Launching Desktop Shell & Window Manager (AFU)");
+        ui::run_tristexplorer_shell();
+        console_write_line("Returned to tristcmd. Type DESKTOP or EXPLORER to reopen UI, or HELP for commands.");
+    } else {
+        console_write_line("Restricted BFU shell active (FS keys purged). Run UNLOCK or SECURITY unlock to enter AFU.");
+    }
     shell::run();
 
     for (;;) {

@@ -52,12 +52,28 @@ struct PartitionProbe {
     VolumeInfo info;
 };
 
+struct StatInfo {
+    bool valid;
+    bool is_directory;
+    bool is_resident;
+    uint32_t dos_attributes;
+    uint64_t mft_record;
+    uint64_t file_size;
+    uint64_t created_filetime;
+    uint64_t modified_filetime;
+    uint16_t stream_count;
+    bool has_security_descriptor;
+};
+
 bool probe(trist::storage::BlockDevice* dev, uint64_t partition_offset_bytes, VolumeInfo* out_info);
 bool mount(Volume* vol, trist::storage::BlockDevice* dev, uint64_t partition_offset_bytes);
 void unmount(Volume* vol);
 
 bool list_directory(Volume* vol, const char* path, DirEntry* out_entries, size_t max_entries, size_t* out_count);
 bool read_file(Volume* vol, const char* path, uint64_t offset, size_t max_bytes, void* out_buf, size_t* out_read);
+bool stat_file(Volume* vol, const char* path, StatInfo* out_stat);
+bool count_free_clusters(Volume* vol, uint64_t* out_free_clusters);
+bool write_resident_file(Volume* vol, const char* path, const void* in_buf, size_t size);
 size_t scan_partitions(PartitionProbe out[kMaxProbeTargets]);
 
 } // namespace trist::ntfs

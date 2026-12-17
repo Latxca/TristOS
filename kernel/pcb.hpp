@@ -88,6 +88,12 @@ struct Pcb {
     uint8_t priority;
     bool system_sealed;
     char name[kMaxProcNameLen];
+    uint32_t quantum_ticks;
+    uint32_t remaining_ticks;
+    uint64_t total_cpu_ticks;
+    uint32_t last_fault_vec;
+    uint64_t last_fault_rip;
+    uint64_t last_fault_cr2;
 
     CpuContext context;
     AddressSpace addr_space;
@@ -115,6 +121,10 @@ public:
     const Pcb* find(uint32_t pid) const;
     bool set_state(uint32_t pid, State next_state);
     bool terminate(uint32_t pid, int32_t exit_code);
+    bool record_fault(uint32_t pid, uint32_t vec, uint64_t rip, uint64_t cr2);
+    Pcb* schedule_next();
+    void tick_scheduler(uint64_t elapsed_ticks = 1);
+    size_t reap_zombies();
     Pcb* current() { return current_; }
     const Pcb* current() const { return current_; }
     void set_current(Pcb* pcb) { current_ = pcb; }

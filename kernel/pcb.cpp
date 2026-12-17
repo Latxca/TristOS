@@ -245,4 +245,63 @@ bool ProcessTable::terminate(uint32_t pid, int32_t exit_code) {
     return true;
 }
 
+bool ProcessTable::record_fault(uint32_t pid, uint32_t vec, uint64_t rip, uint64_t cr2) {
+    Pcb* pcb = find(pid);
+    if (pcb == nullptr) return false;
+    pcb->last_fault_vec = vec;
+    pcb->last_fault_rip = rip;
+    pcb->last_fault_cr2 = cr2;
+    return true;
+}
+
+Pcb* ProcessTable::schedule_next() {
+    Pcb* best = nullptr;
+    size_t start_idx = 0;
+    if (current_ != nullptr) {
+        for (size_t i = 0; i < kMaxProcesses; ++i) {
+            if (&entries_[i] == current_) {
+                start_idx = (i + 1) % kMaxProcesses;
+                break;
+            }
+        }
+    }
+    for (size_t step = 0; step < kMaxProcesses; ++step) {
+        Pcb* cand = &entries_[(start_idx + step) % kMaxProcesses];
+        if (cand->state != State::Ready && cand->state != State::Created) continue;
+        if (best == nullptr || cand->priority < best->priority) {
+            best = cand;
+        }
+    }
+    if (best != nullptr) {
+        if (best->quantum_ticks == 0) best->quantum_ticks = 5;
+        best->remaining_ticks = best->quantum_ticks;
+    }
+    return best;
+}
+
+void ProcessTable::tick_scheduler(uint64_t elapsed_ticks) {
+    if (current_ == nullptr || current_->state != State::Running) return;
+    current_->total_cpu_ticks += elapsed_ticks;
+    if (current_->remaining_ticks > elapsed_ticks) {
+        current_->remaining_ticks -= static_cast<uint32_t>(elapsed_ticks);
+    } else {
+        current_->remaining_ticks = current_->quantum_ticks ? current_->quantum_ticks : 5;
+    }
+}
+
+size_t ProcessTable::reap_zombies() {
+    size_t reaped = 0;
+    for (size_t i = 0; i < kMaxProcesses; ++i) {
+        if (entries_[i].state == State::Zombie && &entries_[i] != current_) {
+            zero_bytes(&entries_[i], sizeof(entries_[i]));
+            entries_[i].pid = kInvalidPid;
+            entries_[i].state = State::Unused;
+            entries_[i].kernel_stack_top =
+                reinterpret_cast<uint64_t>(&entries_[i].kernel_stack[kKernelStackBytes]);
+            ++reaped;
+        }
+    }
+    return reaped;
+}
+
 } // namespace trist::proc

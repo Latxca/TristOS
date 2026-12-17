@@ -60,6 +60,7 @@ struct TcpSession {
     size_t rx_cap = 0;
     size_t rx_len = 0;
 } g_tcp{};
+char g_tcp_stream_buf[8192]{};
 
 // Network Safety (Anti-DDoS / Anti-Worm auto-disconnect)
 inline constexpr uint32_t kSafetyMaxRxPerSec       = 250;
@@ -1147,6 +1148,77 @@ bool http_get(Ipv4Address server_ip,
     const bool ok = g_tcp.rx_len > 0;
     g_tcp.active = false;
     return ok;
+}
+
+bool tcp_connect(Ipv4Address server_ip, uint16_t port, uint32_t timeout_ms) {
+    if (!g_initialized || !g_config.link_up || port == 0) return false;
+    g_tcp = TcpSession{};
+    g_tcp.active = true;
+    g_tcp.remote_ip = server_ip;
+    g_tcp.local_port = static_cast<uint16_t>(49152u + (++g_ip_ident & 0x3FFFu));
+    g_tcp.remote_port = port;
+    g_tcp.seq = 0x20406080u + g_ip_ident;
+    g_tcp.ack = 0;
+    g_tcp.rx_buf = g_tcp_stream_buf;
+    g_tcp.rx_cap = sizeof(g_tcp_stream_buf);
+    g_tcp.rx_len = 0;
+
+    if (send_tcp_segment(server_ip, g_tcp.local_port, port, g_tcp.seq, 0, kTcpFlagSyn, nullptr, 0) != Status::Ok) {
+        g_tcp.active = false;
+        return false;
+    }
+    g_tcp.seq += 1u;
+
+    const uint64_t t0 = trist::arch::x86_64::uptime_ms_from_pit();
+    while (!g_tcp.syn_acked && !g_tcp.reset && (trist::arch::x86_64::uptime_ms_from_pit() - t0) < timeout_ms) {
+        poll();
+        asm volatile("pause");
+    }
+    if (!g_tcp.syn_acked || g_tcp.reset) {
+        g_tcp.active = false;
+        return false;
+    }
+    return true;
+}
+
+bool tcp_send(const uint8_t* data, size_t len) {
+    if (!g_tcp.active || g_tcp.reset || (!data && len > 0)) return false;
+    size_t sent = 0;
+    while (sent < len) {
+        const size_t chunk = (len - sent > 1200u) ? 1200u : (len - sent);
+        if (send_tcp_segment(g_tcp.remote_ip, g_tcp.local_port, g_tcp.remote_port,
+                             g_tcp.seq, g_tcp.ack, kTcpFlagAck | kTcpFlagPsh,
+                             data + sent, chunk) != Status::Ok) {
+            return false;
+        }
+        g_tcp.seq += static_cast<uint32_t>(chunk);
+        sent += chunk;
+    }
+    return true;
+}
+
+size_t tcp_recv(uint8_t* out_buf, size_t max_len, uint32_t timeout_ms) {
+    if (!g_tcp.active || !out_buf || max_len == 0) return 0;
+    const uint64_t t0 = trist::arch::x86_64::uptime_ms_from_pit();
+    while (g_tcp.rx_len == 0 && !g_tcp.peer_fin && !g_tcp.reset &&
+           (trist::arch::x86_64::uptime_ms_from_pit() - t0) < timeout_ms) {
+        poll();
+        asm volatile("pause");
+    }
+    if (g_tcp.rx_len == 0) return 0;
+    const size_t take = (g_tcp.rx_len < max_len) ? g_tcp.rx_len : max_len;
+    copy_bytes(out_buf, g_tcp_stream_buf, take);
+    const size_t remain = g_tcp.rx_len - take;
+    if (remain > 0) copy_bytes(g_tcp_stream_buf, g_tcp_stream_buf + take, remain);
+    g_tcp.rx_len = remain;
+    return take;
+}
+
+void tcp_close() {
+    if (!g_tcp.active) return;
+    (void)send_tcp_segment(g_tcp.remote_ip, g_tcp.local_port, g_tcp.remote_port,
+                           g_tcp.seq, g_tcp.ack, kTcpFlagFin | kTcpFlagAck, nullptr, 0);
+    g_tcp.active = false;
 }
 
 bool parse_ipv4(const char* text, Ipv4Address* out_ip) {

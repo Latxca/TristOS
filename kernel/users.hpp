@@ -5,6 +5,7 @@
 #pragma once
 
 #include "fs.hpp"
+#include <stddef.h>
 #include <stdint.h>
 
 namespace trist::users {
@@ -39,7 +40,7 @@ bool create(UserDatabase* database, const char* name, const char* display_name, 
 bool set_password(User* user, const char* password);
 bool verify_password(const User* user, const char* password);
 User* find(UserDatabase* database, const char* name);
-void run_oobe(UserDatabase* database);
+void run_oobe(UserDatabase* database, char* out_password = nullptr, size_t out_cap = 0);
 bool save_database(trist::fs::Volume* vol, const UserDatabase* database);
 bool load_database(trist::fs::Volume* vol, UserDatabase* database);
 void show_accounts(const UserDatabase* database);

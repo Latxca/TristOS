@@ -151,6 +151,12 @@ bool http_get(Ipv4Address server_ip,
               size_t* out_len,
               uint32_t timeout_ms = 3000);
 
+// Raw stream TCP client API (used by TLS 1.3 client)
+bool tcp_connect(Ipv4Address server_ip, uint16_t port, uint32_t timeout_ms = 3000);
+bool tcp_send(const uint8_t* data, size_t len);
+size_t tcp_recv(uint8_t* out_buf, size_t max_len, uint32_t timeout_ms = 2000);
+void tcp_close();
+
 // Address parsing/formatting helpers
 bool parse_ipv4(const char* text, Ipv4Address* out_ip);
 void format_ipv4(Ipv4Address ip, char* out, size_t cap);

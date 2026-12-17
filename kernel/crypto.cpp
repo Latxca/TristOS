@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "crypto.hpp"
+#include "codecs.hpp"
 
 namespace trist::crypto {
 
@@ -60,6 +61,65 @@ void ChaCha20::crypt(uint8_t* data, uint64_t length) {
         length -= block;
         ++state[12];
     }
+    secure_zero(stream, sizeof(stream));
 }
 
+void ChaCha20::wipe() {
+    secure_zero(state, sizeof(state));
 }
+
+void secure_zero(void* ptr, size_t len) {
+    if (!ptr || len == 0) return;
+    volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
+    for (size_t i = 0; i < len; ++i) {
+        p[i] = 0;
+    }
+    asm volatile("" ::: "memory");
+}
+
+bool constant_time_eq(const uint8_t* a, const uint8_t* b, size_t len) {
+    if (!a || !b) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < len; ++i) {
+        diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+void derive_kek(const char* password, const uint8_t salt[16], uint32_t iterations, uint8_t out_kek[32]) {
+    if (!out_kek) return;
+    size_t pw_len = 0;
+    if (password) {
+        while (password[pw_len] != '\0') ++pw_len;
+    }
+    if (iterations == 0) iterations = 1;
+
+    uint8_t salt_block[20]{};
+    for (size_t i = 0; i < 16; ++i) salt_block[i] = salt ? salt[i] : 0;
+    salt_block[16] = 0;
+    salt_block[17] = 0;
+    salt_block[18] = 0;
+    salt_block[19] = 1;
+
+    uint8_t u[32]{};
+    uint8_t acc[32]{};
+    trist_hmac_sha256(reinterpret_cast<const uint8_t*>(password ? password : ""), pw_len, salt_block, sizeof(salt_block), u);
+    for (size_t i = 0; i < 32; ++i) acc[i] = u[i];
+
+    for (uint32_t it = 1; it < iterations; ++it) {
+        uint8_t next_u[32]{};
+        trist_hmac_sha256(reinterpret_cast<const uint8_t*>(password ? password : ""), pw_len, u, sizeof(u), next_u);
+        for (size_t i = 0; i < 32; ++i) {
+            u[i] = next_u[i];
+            acc[i] ^= next_u[i];
+        }
+        secure_zero(next_u, sizeof(next_u));
+    }
+
+    for (size_t i = 0; i < 32; ++i) out_kek[i] = acc[i];
+    secure_zero(u, sizeof(u));
+    secure_zero(acc, sizeof(acc));
+    secure_zero(salt_block, sizeof(salt_block));
+}
+
+} // namespace trist::crypto

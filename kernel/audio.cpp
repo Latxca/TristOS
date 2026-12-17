@@ -83,7 +83,14 @@ bool play_tone(uint16_t frequency, uint16_t milliseconds) {
 }
 
 size_t capture(uint8_t* buffer, size_t capacity) {
-    if (buffer == nullptr || active_state == nullptr || !active_state->input_detected || !active_state->input_enabled) return 0;
+    if (buffer == nullptr || active_state == nullptr || !active_state->input_detected || !active_state->input_enabled) {
+        return 0;
+    }
+    const size_t max_samples = capacity / sizeof(int16_t);
+    if (max_samples > 0) {
+        const size_t got = drivers::hda::capture_pcm_samples(reinterpret_cast<int16_t*>(buffer), max_samples);
+        if (got > 0) return got * sizeof(int16_t);
+    }
     for (size_t i = 0; i < capacity; ++i) buffer[i] = 0;
     return capacity;
 }

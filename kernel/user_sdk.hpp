@@ -59,5 +59,11 @@ inline int32_t play_tone(uint16_t freq_hz, uint16_t ms) { return static_cast<int
 inline uint64_t random_u64() { return static_cast<uint64_t>(syscall3(16, 0, 0, 0)); }
 inline int32_t get_screen_info(ScreenInfo* out) { return static_cast<int32_t>(syscall3(17, reinterpret_cast<uint64_t>(out), 0, 0)); }
 inline int32_t get_mouse(MouseState* out) { return static_cast<int32_t>(syscall3(18, reinterpret_cast<uint64_t>(out), 0, 0)); }
+// Returns 0 = BFU (Before First Unlock, keys purged), 1 = AFU (After First Unlock, keys in RAM)
+inline int32_t security_mode() { return static_cast<int32_t>(syscall3(19, 0, 0, 0)); }
+inline bool is_afu_unlocked() { return security_mode() == 1; }
+inline uint32_t getpid() { return static_cast<uint32_t>(syscall3(20, 0, 0, 0)); }
+inline uint64_t alloc_pages(uint64_t hint_va, uint64_t pages) { return static_cast<uint64_t>(syscall3(21, hint_va, pages, 0)); }
+inline int32_t sched_stats(uint64_t out4[4]) { return static_cast<int32_t>(syscall3(22, reinterpret_cast<uint64_t>(out4), 0, 0)); }
 
 } // namespace trist_sdk
