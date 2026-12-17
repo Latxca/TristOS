@@ -4,6 +4,7 @@
 
 #include "drivers/power.hpp"
 #include "drivers/hp_stream.hpp"
+#include "drivers/platform_intel_dell.hpp"
 #include "kernel.hpp"
 #include "security_vault.hpp"
 #include "uefi_boot.hpp"
@@ -205,14 +206,14 @@ void init(uint64_t boot_info_ptr) {
 
 void refresh() {
     const auto& hp = hp_stream::profile();
-    if (hp.is_hp_stream_14) {
+    const auto& idell = platform_intel_dell::info();
+    if (hp.is_hp_stream_14 || idell.is_dell_laptop) {
         g_status.battery_present = true;
-        g_status.design_mwh = 41000; // 41 Wh 3-cell Li-ion
-        g_status.ac_watts = 45;      // 45 W AC barrel power adapter
+        g_status.design_mwh = idell.is_dell_laptop ? 56000 : 41000;
+        g_status.ac_watts = idell.is_dell_laptop ? 65 : 45;
         if (g_status.ec_present) {
             uint8_t pct = 0;
             uint8_t ac_st = 0;
-            // Probe common HP Gemini Lake ACPI EC telemetry offsets safely
             if (ec_read_byte(0x95u, &pct) && pct > 0 && pct <= 100u) {
                 g_status.charge_percent = pct;
             }

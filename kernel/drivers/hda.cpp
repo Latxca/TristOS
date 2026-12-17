@@ -82,6 +82,46 @@ bool send_verb(uint8_t codec, uint8_t nid, uint32_t verb, uint32_t* out_resp) {
     return false;
 }
 
+void cstr_copy(char* dst, size_t cap, const char* src) {
+    size_t i = 0;
+    if (src) while (i + 1 < cap && src[i] != '\0') { dst[i] = src[i]; ++i; }
+    dst[i] = '\0';
+}
+
+const char* identify_hda_controller(uint16_t vid, uint16_t did) {
+    if (vid != 0x8086u) return "PCI HD Audio Controller";
+    switch (did) {
+        case 0x3198u: return "Intel Gemini Lake HDA";
+        case 0x9D70u: case 0x9D71u: return "Intel Sunrise Point-LP HDA (Dell)";
+        case 0xA170u: case 0xA2F0u: return "Intel 100/200-Series HDA";
+        case 0xA348u: case 0x9DC8u: return "Intel Cannon Lake / 300-Series cAVS";
+        case 0x06C8u: case 0x02C8u: return "Intel Comet Lake HDA/cAVS";
+        case 0xA0C8u: case 0x43C8u: return "Intel Tiger Lake / 500-Series cAVS";
+        case 0x51C8u: case 0x54C8u: case 0x7AD0u: return "Intel Alder/Raptor Lake SOF/HDA";
+        case 0x7A50u: case 0x51CAu: return "Intel 700-Series Raptor Lake HDA";
+        default:      return "Intel High Definition Audio";
+    }
+}
+
+const char* identify_codec_name(uint32_t cid) {
+    const uint16_t cv = static_cast<uint16_t>(cid >> 16);
+    if (cv == 0x10ECu) {
+        switch (cid & 0xFFFFu) {
+            case 0x0255u: return "Realtek ALC255 (Dell)";
+            case 0x0256u: return "Realtek ALC256 (HP/Dell)";
+            case 0x0295u: return "Realtek ALC295 (Dell XPS)";
+            case 0x0236u: return "Realtek ALC236";
+            case 0x0892u: return "Realtek ALC892 Desktop";
+            case 0x0897u: return "Realtek ALC897 Board";
+            default:      return "Realtek High Definition Codec";
+        }
+    }
+    if (cv == 0x8086u) return "Intel DisplayPort / HDMI Audio";
+    if (cv == 0x1013u) return "Cirrus Logic HDA (Dell)";
+    if (cv == 0x111Du) return "IDT 92HD Audio (Dell/HP)";
+    return "Generic HDA Codec";
+}
+
 } // namespace
 
 bool probe_and_init() {
@@ -89,7 +129,8 @@ bool probe_and_init() {
     g_status.mic_muted = true; // Privacy default
     g_status.master_volume_pct = 75;
 
-    const pci::Device* dev = pci::find_by_class(0x04u, 0x03u); // Intel HDA (e.g. 8086:3198)
+    const pci::Device* dev = pci::find_by_class(0x04u, 0x03u); // HDA
+    if (!dev) dev = pci::find_by_class(0x04u, 0x01u);          // Intel SST/cAVS audio
     if (!dev) return false;
 
     pci::enable_bus_mastering(*dev);
@@ -100,6 +141,9 @@ bool probe_and_init() {
     g_status.vendor_id = dev->vendor_id;
     g_status.device_id = dev->device_id;
     g_status.mmio_base = mmio;
+    cstr_copy(g_status.controller_name, sizeof(g_status.controller_name),
+              identify_hda_controller(dev->vendor_id, dev->device_id));
+    cstr_copy(g_status.codec_name, sizeof(g_status.codec_name), "Probing HDA codec...");
 
     // Take controller out of reset (GCTL.CRST = 1)
     uint32_t gctl = mmio_read32(mmio, REG_GCTL);
@@ -145,13 +189,23 @@ bool probe_and_init() {
             if ((g_status.codec_mask & (1u << c)) != 0) {
                 uint32_t vid = 0;
                 if (send_verb(c, 0, 0xF0000u, &vid) && vid != 0) {
-                    g_status.primary_codec_id = vid;
-                    // Power up AFG (NID 1) + enable Speaker Out (0x14), Headphone Out (0x21), and DMIC Pin (0x12)
+                    if ((vid >> 16) == 0x8086u) {
+                        g_status.hdmi_audio_present = true;
+                        if (g_status.primary_codec_id == 0) {
+                            g_status.primary_codec_id = vid;
+                            cstr_copy(g_status.codec_name, sizeof(g_status.codec_name), identify_codec_name(vid));
+                        }
+                    } else if (g_status.primary_codec_id == 0 || ((g_status.primary_codec_id >> 16) == 0x8086u)) {
+                        g_status.primary_codec_id = vid;
+                        cstr_copy(g_status.codec_name, sizeof(g_status.codec_name), identify_codec_name(vid));
+                    }
+                    // Power up AFG (NID 1) + enable Speaker (0x14), Line Out (0x1B/0x15), Headphone (0x21), DMIC (0x12)
                     (void)send_verb(c, 1, 0x70500u, nullptr);
                     (void)send_verb(c, 0x14, 0x70740u, nullptr);
+                    (void)send_verb(c, 0x15, 0x70740u, nullptr);
+                    (void)send_verb(c, 0x1B, 0x70740u, nullptr);
                     (void)send_verb(c, 0x21, 0x70740u, nullptr);
-                    (void)send_verb(c, 0x12, 0x70720u, nullptr); // Input Enable on Digital Mic
-                    break;
+                    (void)send_verb(c, 0x12, 0x70720u, nullptr);
                 }
             }
         }
@@ -278,17 +332,20 @@ void show_status() {
         console_write_line("HDA Audio: no PCI HDA controller detected (PC speaker fallback)");
         return;
     }
-    console_write("Intel HDA Audio: PCI ");
+    console_write(g_status.controller_name);
+    console_write(" [");
     console_write_hex(g_status.vendor_id);
     console_write(":");
     console_write_hex(g_status.device_id);
-    console_write("  codec=0x");
+    console_write("]  Codec: ");
+    console_write(g_status.codec_name);
+    console_write(" (0x");
     console_write_hex(g_status.primary_codec_id);
-    console_write("  mic=");
+    console_write(")  mic=");
     console_write(g_status.mic_muted ? "MUTED" : "ACTIVE");
     console_write("  vol=");
     console_write_dec(g_status.master_volume_pct);
-    console_write_line("% (Stereo + 3.5mm + DTS profile)");
+    console_write_line(g_status.hdmi_audio_present ? "% (+HDMI Audio)" : "%");
 }
 
 } // namespace trist::drivers::hda

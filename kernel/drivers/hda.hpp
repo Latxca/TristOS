@@ -24,6 +24,9 @@ struct HdaStatus {
     bool mic_muted;
     bool speaker_muted;
     uint8_t master_volume_pct;
+    bool hdmi_audio_present;
+    char controller_name[48];
+    char codec_name[48];
 };
 
 bool probe_and_init();

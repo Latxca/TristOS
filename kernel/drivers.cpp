@@ -9,8 +9,10 @@
 #include "drivers/hda.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/intel_uhd.hpp"
+#include "drivers/intel_wifi.hpp"
 #include "drivers/mouse.hpp"
 #include "drivers/pci.hpp"
+#include "drivers/platform_intel_dell.hpp"
 #include "drivers/power.hpp"
 #include "drivers/rtl8822be.hpp"
 #include "drivers/sdhci.hpp"
@@ -30,12 +32,16 @@ void initialize(DriverTable* table) {
     const bool has_net = e1000::is_initialized();
     const bool has_hda = hda::status().present;
     const bool has_uhd = intel_uhd::state().present;
+    const bool has_arc = intel_uhd::state().present && intel_uhd::state().is_discrete_gpu;
+    const bool has_intel_wifi = intel_wifi::is_initialized();
+    const bool is_intel_board = platform_intel_dell::info().is_intel_board_or_pch;
+    const bool is_dell_pc = platform_intel_dell::info().is_dell_pc;
     const bool has_gop = fb_console::is_active();
     const bool has_acpi_pwr = power::status().acpi_fadt_found || power::status().ec_present;
     const bool is_hp14 = hp_stream::profile().is_hp_stream_14;
     const bool has_mouse = mouse().state().ps2_present || xhci::status().hid_polling_ready;
 
-    table->count = 16;
+    table->count = 20;
     table->entries[0]  = {"uefi-gop-fb", has_gop, false};
     table->entries[1]  = {"vga-text-80x25", true, true};
     table->entries[2]  = {"ps2-keyboard-irq1", true, false};
@@ -52,6 +58,10 @@ void initialize(DriverTable* table) {
     table->entries[13] = {"intel-e1000-nic", has_net, false};
     table->entries[14] = {"hp-stream-14-profile", is_hp14, false};
     table->entries[15] = {"ps2-usb-mouse", has_mouse, false};
+    table->entries[16] = {"intel-gpu-arc-igpu", has_uhd || has_arc, false};
+    table->entries[17] = {"intel-wifi-cnvi", has_intel_wifi, false};
+    table->entries[18] = {"intel-pch-chipset", is_intel_board, false};
+    table->entries[19] = {"dell-pc-hardware", is_dell_pc, false};
 }
 
 void show(const DriverTable* table) {

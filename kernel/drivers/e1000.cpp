@@ -165,7 +165,7 @@ bool read_mac_from_ral_rah(trist::net::MacAddress* out_mac) {
     out_mac->bytes[5] = static_cast<uint8_t>((rah >> 8) & 0xFFu);
 
     for (size_t i = 0; i < trist::net::kMacAddrLen; ++i) {
-        if (out_mac->bytes[i] != 0u) {
+        if (out_mac->bytes[i] != 0u && out_mac->bytes[i] != 0xFFu) {
             return true;
         }
     }
@@ -184,6 +184,14 @@ void load_mac_address() {
         mac.bytes[3] = static_cast<uint8_t>((w1 >> 8) & 0xFFu);
         mac.bytes[4] = static_cast<uint8_t>(w2 & 0xFFu);
         mac.bytes[5] = static_cast<uint8_t>((w2 >> 8) & 0xFFu);
+        bool ok = false;
+        for (size_t i = 0; i < trist::net::kMacAddrLen; ++i) {
+            if (mac.bytes[i] != 0u && mac.bytes[i] != 0xFFu) ok = true;
+        }
+        if (!ok) {
+            mac.bytes[0] = 0x02u; mac.bytes[1] = 0x80u; mac.bytes[2] = 0x86u;
+            mac.bytes[3] = 0x15u; mac.bytes[4] = 0xB7u; mac.bytes[5] = 0x01u;
+        }
     }
 
     g_state.mac = mac;
@@ -276,6 +284,33 @@ void init_tx_ring() {
 }
 
 } // namespace
+
+bool is_supported_intel_nic(uint16_t vendor_id, uint8_t class_code, uint8_t subclass) {
+    return vendor_id == kVendorIntel && class_code == 0x02u && subclass == 0x00u;
+}
+
+const char* model_name(uint16_t device_id) {
+    switch (device_id) {
+        case kDevice82540Em: return "Intel 82540EM Gigabit";
+        case kDevice82545Em: return "Intel 82545EM Gigabit";
+        case kDevice82574L:  return "Intel 82574L Gigabit";
+        case kDevice82579Lm: return "Intel 82579LM Gigabit";
+        case kDeviceI211At:  return "Intel I211-AT Gigabit";
+        case kDeviceI217Lm:  return "Intel I217-LM Gigabit (Dell)";
+        case kDeviceI217V:   return "Intel I217-V Gigabit";
+        case kDeviceI218Lm:  return "Intel I218-LM Gigabit";
+        case kDeviceI219Lm:  case kDeviceI219Lm5: case kDeviceI219Lm7:
+        case kDeviceI219Lm11: case kDeviceI219Lm17:
+            return "Intel I219-LM Gigabit (Dell/Board)";
+        case kDeviceI219V:   case kDeviceI219V7:
+            return "Intel I219-V Gigabit";
+        case kDeviceI225Lm:  case kDeviceI225V:
+            return "Intel I225 2.5GbE";
+        case kDeviceI226Lm:  case kDeviceI226V:
+            return "Intel I226 2.5GbE";
+        default:             return "Intel PRO/1000 Ethernet";
+    }
+}
 
 Status init(const Config& config) {
     if (config.mmio_base == nullptr) {

@@ -13,6 +13,10 @@ struct SystemInfo {
     char cpu_brand[49];
     char motherboard_vendor[64];
     char motherboard_model[64];
+    char system_vendor[64];
+    char system_product[64];
+    char bios_vendor[64];
+    char bios_version[32];
     char system_name[64];
     uint32_t logical_cpus;
     uint64_t ram_bytes;

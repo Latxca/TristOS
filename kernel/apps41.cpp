@@ -12,8 +12,10 @@
 #include "drivers/hda.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/intel_uhd.hpp"
+#include "drivers/intel_wifi.hpp"
 #include "drivers/keyboard.hpp"
 #include "drivers/pci.hpp"
+#include "drivers/platform_intel_dell.hpp"
 #include "drivers/power.hpp"
 #include "drivers/rtl8822be.hpp"
 #include "drivers/serial.hpp"
@@ -155,9 +157,11 @@ void run_devmgr_app() {
     console_write_line("+---------------- devmgr.texe (Device Manager 4.1) ----------------+");
     hardware::show(system_info());
     drivers::hp_stream::show_summary();
+    drivers::platform_intel_dell::show_summary();
     drivers::intel_uhd::show_status();
     drivers::xhci::show_ports();
     drivers::rtl8822be::show_status();
+    drivers::intel_wifi::show_status();
     drivers::hda::show_status();
     drivers::power::show_status();
 

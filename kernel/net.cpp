@@ -5,6 +5,7 @@
 #include "net.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "drivers/e1000.hpp"
+#include "drivers/intel_wifi.hpp"
 #include "drivers/pci.hpp"
 #include "drivers/rtl8822be.hpp"
 #include "kernel.hpp"
@@ -204,9 +205,10 @@ void trip_network_safety(ThreatKind reason, Ipv4Address suspect) {
     g_safety.status.tripped_at_ms = trist::arch::x86_64::uptime_ms_from_pit();
     ++g_safety.status.total_incidents;
 
-    // Immediately sever hardware NIC link & mask RX/TX (Ethernet + Wi-Fi 5)
+    // Immediately sever hardware NIC link & mask RX/TX (Ethernet + Realtek/Intel Wi-Fi)
     drivers::e1000::disconnect_hardware();
     drivers::rtl8822be::disconnect_link();
+    drivers::intel_wifi::disconnect_link();
     g_config.link_up = false;
 
     auto* sec = trist::security_state();
@@ -679,10 +681,16 @@ Status init(const NetConfig& config, const DriverOps& ops) {
 }
 
 bool probe_and_init_e1000() {
-    const drivers::pci::Device* nic = drivers::pci::find_device(drivers::e1000::kVendorIntel, drivers::e1000::kDevice82540Em);
-    if (!nic) nic = drivers::pci::find_device(drivers::e1000::kVendorIntel, drivers::e1000::kDevice82545Em);
-    if (!nic) nic = drivers::pci::find_device(drivers::e1000::kVendorIntel, drivers::e1000::kDevice82574L);
-    if (!nic) nic = drivers::pci::find_by_class(0x02, 0x00); // Any Ethernet controller if Intel compatible
+    const drivers::pci::Device* nic = drivers::pci::find_by_class(0x02, 0x00);
+    if (nic != nullptr && nic->vendor_id != drivers::e1000::kVendorIntel) {
+        for (size_t i = 0; i < drivers::pci::device_count(); ++i) {
+            const auto* d = drivers::pci::get_device(i);
+            if (d && drivers::e1000::is_supported_intel_nic(d->vendor_id, d->class_code, d->subclass)) {
+                nic = d;
+                break;
+            }
+        }
+    }
     if (!nic || nic->vendor_id != drivers::e1000::kVendorIntel) return false;
 
     const uint64_t mmio_addr = drivers::pci::bar_address(*nic, 0);
@@ -713,7 +721,35 @@ size_t rtl_rx_thunk(void*, uint8_t* out_frame, size_t max_len) {
     return drivers::rtl8822be::poll_receive(out_frame, max_len);
 }
 
+bool iwl_tx_thunk(void*, const uint8_t* frame, size_t len) {
+    return drivers::intel_wifi::transmit(frame, len);
+}
+
+size_t iwl_rx_thunk(void*, uint8_t* out_frame, size_t max_len) {
+    return drivers::intel_wifi::poll_receive(out_frame, max_len);
+}
+
 } // namespace
+
+bool probe_and_init_intel_wifi() {
+    if (!drivers::intel_wifi::probe_and_init()) return false;
+
+    NetConfig cfg{};
+    drivers::intel_wifi::get_mac(cfg.mac.bytes);
+    cfg.ip = {{192, 168, 1, 141}};
+    cfg.netmask = {{255, 255, 255, 0}};
+    cfg.gateway = {{192, 168, 1, 1}};
+    cfg.dns_server = {{1, 1, 1, 1}};
+    cfg.link_up = drivers::intel_wifi::state().link_up;
+
+    DriverOps ops{};
+    ops.ctx = nullptr;
+    ops.transmit = iwl_tx_thunk;
+    ops.poll_receive = iwl_rx_thunk;
+    if (init(cfg, ops) != Status::Ok) return false;
+    (void)dhcp_discover(800);
+    return true;
+}
 
 bool probe_and_init_rtl8822be() {
     if (!drivers::rtl8822be::probe_and_init()) return false;
@@ -737,6 +773,7 @@ bool probe_and_init_rtl8822be() {
 
 bool probe_and_init_nic() {
     if (probe_and_init_e1000()) return true;
+    if (probe_and_init_intel_wifi()) return true;
     return probe_and_init_rtl8822be();
 }
 
@@ -1298,6 +1335,9 @@ bool reconnect_after_safety() {
     g_safety.probed_count = 0;
     g_safety.window_start_ms = trist::arch::x86_64::uptime_ms_from_pit();
     drivers::e1000::reconnect_hardware();
+    if (drivers::intel_wifi::is_initialized()) {
+        drivers::intel_wifi::set_rf_enabled(true);
+    }
     if (drivers::rtl8822be::is_initialized()) {
         drivers::rtl8822be::set_rf_enabled(true);
     }

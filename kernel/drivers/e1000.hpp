@@ -15,6 +15,25 @@ inline constexpr uint16_t kVendorIntel        = 0x8086u;
 inline constexpr uint16_t kDevice82540Em      = 0x100Eu; // Standard QEMU e1000
 inline constexpr uint16_t kDevice82545Em      = 0x100Fu;
 inline constexpr uint16_t kDevice82574L       = 0x10D3u;
+inline constexpr uint16_t kDevice82579Lm      = 0x1502u;
+inline constexpr uint16_t kDeviceI211At       = 0x1539u;
+inline constexpr uint16_t kDeviceI217Lm       = 0x153Au;
+inline constexpr uint16_t kDeviceI217V        = 0x153Bu;
+inline constexpr uint16_t kDeviceI218Lm       = 0x155Au;
+inline constexpr uint16_t kDeviceI219Lm       = 0x156Fu;
+inline constexpr uint16_t kDeviceI219V        = 0x1570u;
+inline constexpr uint16_t kDeviceI219Lm5      = 0x15B7u;
+inline constexpr uint16_t kDeviceI219Lm7      = 0x15BBu;
+inline constexpr uint16_t kDeviceI219V7       = 0x15BCu;
+inline constexpr uint16_t kDeviceI219Lm11     = 0x0D4Eu;
+inline constexpr uint16_t kDeviceI219Lm17     = 0x1A1Eu;
+inline constexpr uint16_t kDeviceI225Lm       = 0x15F2u;
+inline constexpr uint16_t kDeviceI225V        = 0x15F3u;
+inline constexpr uint16_t kDeviceI226Lm       = 0x125Bu;
+inline constexpr uint16_t kDeviceI226V        = 0x125Cu;
+
+const char* model_name(uint16_t device_id);
+bool is_supported_intel_nic(uint16_t vendor_id, uint8_t class_code, uint8_t subclass);
 
 inline constexpr size_t kRxRingSize         = 32;
 inline constexpr size_t kTxRingSize         = 32;

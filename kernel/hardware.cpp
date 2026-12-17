@@ -68,27 +68,40 @@ static const char* smbios_string(const uint8_t* structure, uint8_t index) {
 
 static bool parse_smbios_table(const uint8_t* table, uint32_t total_len, uint16_t max_count, SystemInfo* info) {
     if (!table) return false;
+    bool found_any = false;
     const uint8_t* cur = table;
     const uint8_t* end = (total_len > 0) ? (table + total_len) : nullptr;
     for (uint16_t i = 0; i < max_count; ++i) {
         if (end && cur + 4 > end) break;
         if (cur[1] < 4) break;
-        if (cur[0] == 2) { // Baseboard (Type 2)
+        if (cur[0] == 0 && cur[1] >= 6) { // BIOS Info (Type 0)
+            copy_text(info->bios_vendor, smbios_string(cur, cur[4]), sizeof(info->bios_vendor));
+            copy_text(info->bios_version, smbios_string(cur, cur[5]), sizeof(info->bios_version));
+            found_any = true;
+        } else if (cur[0] == 1 && cur[1] >= 6) { // System Info (Type 1)
+            copy_text(info->system_vendor, smbios_string(cur, cur[4]), sizeof(info->system_vendor));
+            copy_text(info->system_product, smbios_string(cur, cur[5]), sizeof(info->system_product));
+            found_any = true;
+        } else if (cur[0] == 2 && cur[1] >= 6) { // Baseboard (Type 2)
             copy_text(info->motherboard_vendor, smbios_string(cur, cur[4]), sizeof(info->motherboard_vendor));
             copy_text(info->motherboard_model, smbios_string(cur, cur[5]), sizeof(info->motherboard_model));
-            return true;
+            found_any = true;
         }
         if (cur[0] == 127) break;
         const uint8_t* next = cur + cur[1];
         while ((!end || next + 1 < end) && (next[0] != 0 || next[1] != 0)) ++next;
         cur = next + 2;
     }
-    return false;
+    return found_any;
 }
 
 static void detect_board(SystemInfo* info, uint64_t boot_info_ptr) {
     info->motherboard_vendor[0] = 0;
     info->motherboard_model[0] = 0;
+    info->system_vendor[0] = 0;
+    info->system_product[0] = 0;
+    info->bios_vendor[0] = 0;
+    info->bios_version[0] = 0;
 
     if (boot_info_ptr != 0) {
         const auto* bi = reinterpret_cast<const trist::uefi::BootInfo*>(boot_info_ptr);
@@ -121,8 +134,8 @@ static void detect_board(SystemInfo* info, uint64_t boot_info_ptr) {
             }
         }
     }
-    copy_text(info->motherboard_vendor, "Unknown manufacturer", sizeof(info->motherboard_vendor));
-    copy_text(info->motherboard_model, "Unknown motherboard", sizeof(info->motherboard_model));
+    if (info->motherboard_vendor[0] == 0) copy_text(info->motherboard_vendor, "Unknown manufacturer", sizeof(info->motherboard_vendor));
+    if (info->motherboard_model[0] == 0) copy_text(info->motherboard_model, "Unknown motherboard", sizeof(info->motherboard_model));
 }
 
 void detect(SystemInfo* info, uint64_t boot_info_ptr) {
@@ -185,6 +198,17 @@ void show(const SystemInfo* info) {
     }
     console_write("Motherboard manufacturer: "); console_write_line(info->motherboard_vendor);
     console_write("Motherboard model: "); console_write_line(info->motherboard_model);
+    if (info->system_vendor[0] != 0 || info->system_product[0] != 0) {
+        console_write("System OEM/Model: ");
+        console_write(info->system_vendor[0] ? info->system_vendor : "Unknown");
+        console_write(" ");
+        console_write_line(info->system_product[0] ? info->system_product : "");
+    }
+    if (info->bios_vendor[0] != 0) {
+        console_write("BIOS: "); console_write(info->bios_vendor);
+        if (info->bios_version[0] != 0) { console_write(" rev "); console_write(info->bios_version); }
+        console_write_line("");
+    }
     console_write("System name: "); console_write_line(info->system_name);
 }
 

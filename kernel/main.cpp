@@ -20,6 +20,7 @@
 #include "drivers/keyboard.hpp"
 #include "drivers/mouse.hpp"
 #include "drivers/pci.hpp"
+#include "drivers/platform_intel_dell.hpp"
 #include "drivers/power.hpp"
 #include "drivers/sdhci.hpp"
 #include "drivers/serial.hpp"
@@ -626,6 +627,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     bootlogo::advance_spinner("Starting TristOS 4.1 services...");
     hardware::detect(&g_system_info, boot_info_ptr);
     drivers::hp_stream::probe();
+    drivers::platform_intel_dell::probe();
     drivers::power::init(boot_info_ptr);
     processes::initialize(&g_process_table_legacy);
     services::initialize(&g_service_state);
@@ -663,6 +665,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
 
     hardware::show(&g_system_info);
     drivers::hp_stream::show_summary();
+    drivers::platform_intel_dell::show_summary();
     drivers::power::show_status();
     drivers::xhci::show_ports();
     drivers::show(&driver_table);
