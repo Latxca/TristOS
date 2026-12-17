@@ -4,9 +4,20 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace trist::drivers::xhci {
+
+struct UsbDeviceInfo {
+    bool present;
+    uint8_t port;
+    uint8_t speed;      // 1=Full, 2=Low, 3=High(USB2), 4=Super(USB3)
+    uint8_t usb_class;  // 0x03 HID, 0x08 MSC, 0x09 Hub, 0x0E UVC Video, 0xE0 Wireless/BT
+    uint16_t vendor_id;
+    uint16_t product_id;
+    char label[32];
+};
 
 struct ControllerStatus {
     bool present;
@@ -25,6 +36,9 @@ struct ControllerStatus {
 
 bool probe_and_init();
 void poll_hid();
+bool reset_port(uint8_t port_num);
+size_t device_count();
+const UsbDeviceInfo* get_device(size_t index);
 const ControllerStatus& status();
 void show_ports();
 

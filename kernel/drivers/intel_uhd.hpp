@@ -24,6 +24,8 @@ struct DisplayState {
 bool probe_and_init();
 const DisplayState& state();
 bool set_brightness(uint8_t percent);
+bool flip_primary_surface(uint64_t phys_addr);
+uint32_t read_pipe_scanline();
 void show_status();
 
 } // namespace trist::drivers::intel_uhd

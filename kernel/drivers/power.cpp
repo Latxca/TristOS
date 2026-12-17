@@ -5,6 +5,7 @@
 #include "drivers/power.hpp"
 #include "drivers/hp_stream.hpp"
 #include "kernel.hpp"
+#include "security_vault.hpp"
 #include "uefi_boot.hpp"
 #include <stddef.h>
 
@@ -255,6 +256,7 @@ void show_status() {
 }
 
 [[noreturn]] void acpi_power_off() {
+    trist::security::purge_keys_to_bfu();
     if (g_status.pm1a_cnt_port != 0) {
         const uint16_t cmd_a = static_cast<uint16_t>((g_status.slp_typa << 10) | (1u << 13));
         outw(static_cast<uint16_t>(g_status.pm1a_cnt_port), cmd_a);
@@ -270,6 +272,7 @@ void show_status() {
 }
 
 [[noreturn]] void reboot() {
+    trist::security::purge_keys_to_bfu();
     if (g_has_reset_reg && g_reset_space == 1u) {
         outb(static_cast<uint16_t>(g_reset_addr & 0xFFFFu), g_reset_val);
     }

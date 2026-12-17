@@ -33,6 +33,8 @@ struct __attribute__((packed, aligned(16))) HdaBdlEntry {
 HdaStatus g_status{};
 uint8_t* g_pcm_buf = nullptr;
 HdaBdlEntry* g_bdl = nullptr;
+uint8_t* g_cap_buf = nullptr;
+HdaBdlEntry* g_cap_bdl = nullptr;
 
 inline uint8_t mmio_read8(uint64_t base, uint32_t reg) {
     return *reinterpret_cast<const volatile uint8_t*>(base + reg);
@@ -121,6 +123,8 @@ bool probe_and_init() {
         uint64_t* rirb = reinterpret_cast<uint64_t*>(pmm::alloc_frame());
         g_pcm_buf = reinterpret_cast<uint8_t*>(pmm::alloc_frame());
         g_bdl = reinterpret_cast<HdaBdlEntry*>(pmm::alloc_frame());
+        g_cap_buf = reinterpret_cast<uint8_t*>(pmm::alloc_frame());
+        g_cap_bdl = reinterpret_cast<HdaBdlEntry*>(pmm::alloc_frame());
         if (corb && rirb) {
             const uint64_t cp = reinterpret_cast<uint64_t>(corb);
             const uint64_t rp = reinterpret_cast<uint64_t>(rirb);
@@ -132,16 +136,21 @@ bool probe_and_init() {
             mmio_write8(mmio, REG_RIRBCTL, 0x02u);
         }
         g_status.pcm_dma_ready = (g_pcm_buf != nullptr && g_bdl != nullptr && g_status.oss_count > 0);
+        g_status.capture_dma_ready = (g_cap_buf != nullptr && g_cap_bdl != nullptr && g_status.iss_count > 0);
+        if (g_status.capture_dma_ready) {
+            g_cap_bdl[0] = {reinterpret_cast<uint64_t>(g_cap_buf), 4096u, 0u};
+        }
 
         for (uint8_t c = 0; c < 15; ++c) {
             if ((g_status.codec_mask & (1u << c)) != 0) {
                 uint32_t vid = 0;
                 if (send_verb(c, 0, 0xF0000u, &vid) && vid != 0) {
                     g_status.primary_codec_id = vid;
-                    // Power up AFG (NID 1) + enable DAC/Speaker Pin (ALC236/256 defaults)
+                    // Power up AFG (NID 1) + enable Speaker Out (0x14), Headphone Out (0x21), and DMIC Pin (0x12)
                     (void)send_verb(c, 1, 0x70500u, nullptr);
-                    (void)send_verb(c, 0x14, 0x70740u, nullptr); // Speaker Out Enable
-                    (void)send_verb(c, 0x21, 0x70740u, nullptr); // Headphone 3.5mm Out Enable
+                    (void)send_verb(c, 0x14, 0x70740u, nullptr);
+                    (void)send_verb(c, 0x21, 0x70740u, nullptr);
+                    (void)send_verb(c, 0x12, 0x70720u, nullptr); // Input Enable on Digital Mic
                     break;
                 }
             }
@@ -200,6 +209,55 @@ bool play_pcm_tone(uint16_t frequency, uint16_t milliseconds) {
 
     mmio_write8(g_status.mmio_base, sd0 + 0x00u, 0x00u); // Stop stream
     return true;
+}
+
+bool play_pcm_buffer(const int16_t* stereo_pcm, size_t frames) {
+    if (!stereo_pcm || frames == 0 || !g_status.present || !g_status.controller_ready ||
+        !g_status.pcm_dma_ready || g_status.speaker_muted) {
+        return false;
+    }
+    const size_t copy_frames = (frames > 1024u) ? 1024u : frames;
+    auto* dst = reinterpret_cast<int16_t*>(g_pcm_buf);
+    for (size_t i = 0; i < copy_frames * 2u; ++i) {
+        dst[i] = static_cast<int16_t>((static_cast<int32_t>(stereo_pcm[i]) * g_status.master_volume_pct) / 100);
+    }
+    g_bdl[0] = {reinterpret_cast<uint64_t>(g_pcm_buf), static_cast<uint32_t>(copy_frames * 4u), 0u};
+    const uint32_t sd0 = 0x80u + static_cast<uint32_t>(g_status.iss_count) * 0x20u;
+    const uint64_t bdl_phys = reinterpret_cast<uint64_t>(g_bdl);
+    mmio_write32(g_status.mmio_base, sd0 + 0x18u, static_cast<uint32_t>(bdl_phys));
+    mmio_write32(g_status.mmio_base, sd0 + 0x1Cu, static_cast<uint32_t>(bdl_phys >> 32));
+    mmio_write32(g_status.mmio_base, sd0 + 0x08u, static_cast<uint32_t>(copy_frames * 4u));
+    mmio_write16(g_status.mmio_base, sd0 + 0x0Cu, 0u);
+    mmio_write16(g_status.mmio_base, sd0 + 0x12u, 0x0011u);
+    mmio_write32(g_status.mmio_base, sd0 + 0x00u, (1u << 20) | 0x02u);
+    const uint64_t ms = (copy_frames * 1000u) / 48000u + 1u;
+    const uint64_t t0 = trist::arch::x86_64::uptime_ms_from_pit();
+    while ((trist::arch::x86_64::uptime_ms_from_pit() - t0) < ms) asm volatile("hlt");
+    mmio_write8(g_status.mmio_base, sd0 + 0x00u, 0x00u);
+    return true;
+}
+
+size_t capture_pcm_samples(int16_t* out_samples, size_t max_samples) {
+    if (!out_samples || max_samples == 0 || !g_status.present || !g_status.controller_ready ||
+        !g_status.capture_dma_ready || g_status.mic_muted) {
+        return 0;
+    }
+    const uint32_t is0 = 0x80u;
+    const uint64_t bdl_phys = reinterpret_cast<uint64_t>(g_cap_bdl);
+    mmio_write32(g_status.mmio_base, is0 + 0x18u, static_cast<uint32_t>(bdl_phys));
+    mmio_write32(g_status.mmio_base, is0 + 0x1Cu, static_cast<uint32_t>(bdl_phys >> 32));
+    mmio_write32(g_status.mmio_base, is0 + 0x08u, 4096u);
+    mmio_write16(g_status.mmio_base, is0 + 0x0Cu, 0u);
+    mmio_write16(g_status.mmio_base, is0 + 0x12u, 0x0011u);
+    mmio_write32(g_status.mmio_base, is0 + 0x00u, (2u << 20) | 0x02u);
+    const uint64_t t0 = trist::arch::x86_64::uptime_ms_from_pit();
+    while ((trist::arch::x86_64::uptime_ms_from_pit() - t0) < 10u) asm volatile("hlt");
+    mmio_write8(g_status.mmio_base, is0 + 0x00u, 0x00u);
+
+    const auto* cap = reinterpret_cast<const int16_t*>(g_cap_buf);
+    const size_t avail = (max_samples < 2048u) ? max_samples : 2048u;
+    for (size_t i = 0; i < avail; ++i) out_samples[i] = cap[i];
+    return avail;
 }
 
 void set_mic_muted(bool muted) {

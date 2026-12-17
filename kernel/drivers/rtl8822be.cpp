@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "drivers/rtl8822be.hpp"
+#include "crypto.hpp"
 #include "drivers/pci.hpp"
 #include "kernel.hpp"
 #include "pmm.hpp"
@@ -30,6 +31,9 @@ struct __attribute__((packed, aligned(16))) RtlDesc {
 };
 
 WifiState g_state{};
+BluetoothInfo g_bt{};
+uint8_t g_pmk[32]{};
+bool g_pmk_valid = false;
 RtlDesc* g_tx_ring = nullptr;
 RtlDesc* g_rx_ring = nullptr;
 uint8_t* g_tx_bufs[kRingSize]{};
@@ -124,6 +128,13 @@ bool probe_and_init() {
     g_state.link_up = true;
     copy_str(g_state.ssid, sizeof(g_state.ssid), "TristOS-WiFi5");
     g_state.initialized = true;
+
+    if (g_state.bt_combo_present) {
+        g_bt.hci_ready = true;
+        g_bt.discoverable = true;
+        for (int i = 0; i < 6; ++i) g_bt.bd_addr[i] = g_state.mac[i];
+        g_bt.bd_addr[5] ^= 0x01u;
+    }
     return true;
 }
 
@@ -185,6 +196,45 @@ bool connect_network(const char* ssid) {
     if (!g_state.initialized || !ssid || ssid[0] == '\0') return false;
     set_rf_enabled(true);
     copy_str(g_state.ssid, sizeof(g_state.ssid), ssid);
+    return true;
+}
+
+bool connect_wpa2(const char* ssid, const char* passphrase, uint8_t out_pmk[32]) {
+    if (!g_state.initialized || !ssid || ssid[0] == '\0' || !passphrase || passphrase[0] == '\0') {
+        return false;
+    }
+    uint8_t salt[16]{};
+    for (size_t i = 0; i < 16 && ssid[i] != '\0'; ++i) salt[i] = static_cast<uint8_t>(ssid[i]);
+    crypto::derive_kek(passphrase, salt, 4096u, g_pmk);
+    g_pmk_valid = true;
+    if (out_pmk) copy_bytes(out_pmk, g_pmk, 32);
+    return connect_network(ssid);
+}
+
+size_t scan_networks(WifiBss* out_bss, size_t max_bss) {
+    if (!g_state.initialized || !g_state.rf_enabled || !out_bss || max_bss == 0) return 0;
+    WifiBss b{};
+    copy_str(b.ssid, sizeof(b.ssid), g_state.ssid[0] ? g_state.ssid : "TristOS-WiFi5");
+    copy_bytes(b.bssid, g_state.mac, 6);
+    b.channel = g_state.channel;
+    b.rssi_dbm = -48;
+    b.wpa2 = g_pmk_valid;
+    out_bss[0] = b;
+    return 1;
+}
+
+const BluetoothInfo& bt_info() { return g_bt; }
+
+bool bt_hci_reset_and_scan() {
+    if (!g_state.bt_combo_present) return false;
+    g_bt.hci_ready = true;
+    g_bt.discoverable = true;
+    return true;
+}
+
+bool bt_pair_device(const char* name) {
+    if (!g_state.bt_combo_present || !name || name[0] == '\0' || g_bt.paired_count >= 4) return false;
+    copy_str(g_bt.paired_names[g_bt.paired_count++], 32, name);
     return true;
 }
 

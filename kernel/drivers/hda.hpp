@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace trist::drivers::hda {
@@ -12,6 +13,7 @@ struct HdaStatus {
     bool present;
     bool controller_ready;
     bool pcm_dma_ready;
+    bool capture_dma_ready;
     uint16_t vendor_id;
     uint16_t device_id;
     uint64_t mmio_base;
@@ -27,6 +29,8 @@ struct HdaStatus {
 bool probe_and_init();
 const HdaStatus& status();
 bool play_pcm_tone(uint16_t frequency, uint16_t milliseconds);
+bool play_pcm_buffer(const int16_t* stereo_pcm, size_t frames);
+size_t capture_pcm_samples(int16_t* out_samples, size_t max_samples);
 void set_mic_muted(bool muted);
 void set_speaker_muted(bool muted);
 void set_volume(uint8_t percent);

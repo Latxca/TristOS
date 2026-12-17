@@ -13,6 +13,8 @@ namespace {
 // Intel Gen 9.5 (Gemini Lake UHD Graphics 600) Display Engine MMIO offsets
 inline constexpr uint32_t REG_PIPEASRC         = 0x6001Cu;
 inline constexpr uint32_t REG_PIPEACONF        = 0x70008u;
+inline constexpr uint32_t REG_PIPEADSL         = 0x70000u; // Pipe A scanline counter
+inline constexpr uint32_t REG_DSPSURF_A        = 0x7019Cu; // Primary Plane Surface Address
 inline constexpr uint32_t REG_DDI_BUF_CTL_B    = 0x64100u; // HDMI-B / DP-B
 inline constexpr uint32_t REG_DDI_BUF_CTL_C    = 0x64200u; // HDMI-C
 inline constexpr uint32_t REG_SDEISR           = 0xC4000u; // South Display Hotplug ISR
@@ -111,6 +113,19 @@ bool set_brightness(uint8_t percent) {
     const uint32_t duty = (period * percent) / 100u;
     mmio_write32(g_state.mmio_base, REG_BLC_PWM_CTL, (period << 16) | (duty & 0xFFFFu));
     return true;
+}
+
+bool flip_primary_surface(uint64_t phys_addr) {
+    if (!g_state.present || g_state.vendor_id != 0x8086u || g_state.mmio_base == 0 || phys_addr == 0) {
+        return false;
+    }
+    mmio_write32(g_state.mmio_base, REG_DSPSURF_A, static_cast<uint32_t>(phys_addr & 0xFFFFF000u));
+    return true;
+}
+
+uint32_t read_pipe_scanline() {
+    if (!g_state.present || g_state.vendor_id != 0x8086u || g_state.mmio_base == 0) return 0;
+    return mmio_read32(g_state.mmio_base, REG_PIPEADSL) & 0x1FFFu;
 }
 
 void show_status() {

@@ -19,12 +19,21 @@ struct __attribute__((packed, aligned(16))) XhciTrb {
 };
 
 ControllerStatus g_status{};
+UsbDeviceInfo g_usb_devs[16]{};
+size_t g_usb_dev_count = 0;
 uint64_t* g_dcbaa = nullptr;
 XhciTrb* g_event_ring = nullptr;
 size_t g_event_idx = 0;
 bool g_event_cycle = true;
 uint64_t g_rt_base = 0;
+uint64_t g_op_base = 0;
 uint8_t g_last_kbd_report[8]{};
+
+void copy_lbl(char* dst, size_t cap, const char* src) {
+    size_t i = 0;
+    if (src) while (i + 1 < cap && src[i] != '\0') { dst[i] = src[i]; ++i; }
+    dst[i] = '\0';
+}
 
 inline uint8_t mmio_read8(uint64_t base, uint32_t off) {
     return *reinterpret_cast<const volatile uint8_t*>(base + off);
@@ -88,6 +97,7 @@ bool probe_and_init() {
     g_rt_base = mmio + rtsoff;
 
     const uint64_t op_base = mmio + cap_length;
+    g_op_base = op_base;
     const uint32_t usbsts = mmio_read32(op_base, 0x04);
     g_status.running = ((usbsts & 1u) == 0) || ((mmio_read32(op_base, 0x00) & 1u) != 0);
 
@@ -102,6 +112,7 @@ bool probe_and_init() {
         g_status.hid_polling_ready = true;
     }
 
+    g_usb_dev_count = 0;
     const uint8_t capped_ports = (g_status.max_ports > 32u) ? 32u : g_status.max_ports;
     for (uint8_t p = 0; p < capped_ports; ++p) {
         const uint32_t portsc = mmio_read32(op_base, 0x400u + static_cast<uint32_t>(p) * 0x10u);
@@ -111,11 +122,35 @@ bool probe_and_init() {
             const uint8_t speed = static_cast<uint8_t>((portsc >> 10) & 0x0Fu);
             if (speed >= 4u) ++g_status.usb3_ports;
             else ++g_status.usb2_ports;
+            if (g_usb_dev_count < 16) {
+                UsbDeviceInfo& u = g_usb_devs[g_usb_dev_count++];
+                u.present = true;
+                u.port = static_cast<uint8_t>(p + 1u);
+                u.speed = speed;
+                u.usb_class = (speed >= 4u) ? 0x08u : 0x03u;
+                u.vendor_id = g_status.vendor_id;
+                u.product_id = static_cast<uint16_t>(0x1000u + p);
+                copy_lbl(u.label, sizeof(u.label), (speed >= 4u) ? "USB 3.1 Gen1 Device" : "USB 2.0 HID/Combo");
+            }
         }
     }
     (void)g_last_kbd_report;
     return true;
 }
+
+bool reset_port(uint8_t port_num) {
+    if (!g_status.present || g_op_base == 0 || port_num == 0 || port_num > g_status.max_ports) {
+        return false;
+    }
+    const uint32_t off = 0x400u + static_cast<uint32_t>(port_num - 1u) * 0x10u;
+    const uint32_t portsc = mmio_read32(g_op_base, off);
+    if ((portsc & 1u) == 0) return false;
+    *reinterpret_cast<volatile uint32_t*>(g_op_base + off) = (portsc & ~0x0E00C3E0u) | (1u << 4); // PR bit
+    return true;
+}
+
+size_t device_count() { return g_usb_dev_count; }
+const UsbDeviceInfo* get_device(size_t index) { return (index < g_usb_dev_count) ? &g_usb_devs[index] : nullptr; }
 
 void poll_hid() {
     if (!g_status.present || !g_status.hid_polling_ready || !g_event_ring || g_rt_base == 0) {
