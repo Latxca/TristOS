@@ -31,31 +31,31 @@ context_switch_asm:
     mov [rdi + 0x30], r11
     mov [rdi + 0x38], r10
     mov [rdi + 0x40], r9
-    mov [rdi + 0x50], r8
-    mov [rdi + 0x58], rax
-    mov [rdi + 0x60], rcx
-    mov [rdi + 0x68], rdx
+    mov [rdi + 0x48], r8
+    mov [rdi + 0x50], rax
+    mov [rdi + 0x58], rcx
+    mov [rdi + 0x60], rdx
     ; Save original incoming rsi and rdi values
     mov rax, rsi
-    mov [rdi + 0x70], rax
+    mov [rdi + 0x68], rax
     mov rax, rdi
-    mov [rdi + 0x78], rax
+    mov [rdi + 0x70], rax
 
     ; Save return RIP (caller's return address on stack) and caller RSP (post-ret)
     mov rax, [rsp]
-    mov [rdi + 0x80], rax        ; rip
+    mov [rdi + 0x78], rax        ; rip
     lea rax, [rsp + 8]
-    mov [rdi + 0x98], rax        ; rsp
+    mov [rdi + 0x90], rax        ; rsp
 
     ; Save CS, SS, and RFLAGS
     xor rax, rax
     mov ax, cs
-    mov [rdi + 0x88], rax        ; cs
+    mov [rdi + 0x80], rax        ; cs
     mov ax, ss
-    mov [rdi + 0xA0], rax        ; ss
+    mov [rdi + 0x98], rax        ; ss
     pushfq
     pop rax
-    mov [rdi + 0x90], rax        ; rflags
+    mov [rdi + 0x88], rax        ; rflags
 
 .restore_next:
     ; Load next_ctx general-purpose registers except rsi/rdi/rax/rsp/rip
@@ -68,19 +68,19 @@ context_switch_asm:
     mov r11, [rsi + 0x30]
     mov r10, [rsi + 0x38]
     mov r9,  [rsi + 0x40]
-    mov r8,  [rsi + 0x50]
-    mov rcx, [rsi + 0x60]
-    mov rdx, [rsi + 0x68]
+    mov r8,  [rsi + 0x48]
+    mov rcx, [rsi + 0x58]
+    mov rdx, [rsi + 0x60]
 
     ; Switch to target stack before pushing resume RIP and RFLAGS
-    mov rsp, [rsi + 0x98]
-    push qword [rsi + 0x80]      ; resume rip
-    push qword [rsi + 0x90]      ; rflags
+    mov rsp, [rsi + 0x90]
+    push qword [rsi + 0x78]      ; resume rip
+    push qword [rsi + 0x88]      ; rflags
 
     ; Restore rax, rsi, rdi last
-    mov rax, [rsi + 0x58]
-    mov rdi, [rsi + 0x78]
-    mov rsi, [rsi + 0x70]
+    mov rax, [rsi + 0x50]
+    mov rdi, [rsi + 0x70]
+    mov rsi, [rsi + 0x68]
 
     popfq
     ret

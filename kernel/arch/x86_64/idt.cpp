@@ -5,12 +5,22 @@
 #include "idt.hpp"
 #include "task_switch.hpp"
 #include "../../api.hpp"
+#include "../../audio.hpp"
+#include "../../c_runtime.h"
 #include "../../clock.hpp"
+#include "../../drivers/fb_console.hpp"
 #include "../../drivers/keyboard.hpp"
+#include "../../drivers/mouse.hpp"
+#include "../../drivers/serial.hpp"
+#include "../../drivers/xhci.hpp"
 #include "../../fs.hpp"
 #include "../../fs_io.hpp"
 #include "../../kernel.hpp"
 #include "../../panic.hpp"
+#include "../../pcb.hpp"
+#include "../../pmm.hpp"
+#include "../../security_vault.hpp"
+#include "../../services.hpp"
 #include "../../vm.hpp"
 
 namespace trist::arch::x86_64 {
@@ -84,9 +94,9 @@ void remap_pic() {
     outb(0xA1, 0x02);
     outb(0x21, 0x01);
     outb(0xA1, 0x01);
-    // Unmask IRQ0 (PIT timer) and IRQ1 (PS/2 keyboard); mask others
-    outb(0x21, 0xFC);
-    outb(0xA1, 0xFF);
+    // Unmask IRQ0 (PIT), IRQ1 (PS/2 KB), IRQ2 (cascade to slave), and IRQ12 (PS/2 Mouse)
+    outb(0x21, 0xF8);
+    outb(0xA1, 0xEF);
 }
 
 void init_pit_100hz() {
@@ -251,8 +261,199 @@ void handle_syscall(InterruptFrame* frame) {
             frame->rax = (trist::fsio::close(fd) == trist::fsio::IoStatus::Ok) ? 0ULL : static_cast<uint64_t>(-1);
             return;
         }
+        case 8: { // sys_write_file(int32_t fd, const void* src, size_t len)
+            const auto fd = static_cast<trist::fsio::FileHandle>(frame->rdi);
+            const uint64_t src_va = frame->rsi;
+            const size_t req_len = static_cast<size_t>(frame->rdx);
+            const size_t capped = (req_len > 4096) ? 4096 : req_len;
+            if (capped == 0) { frame->rax = 0; return; }
+            if (!validate_user_ptr(src_va, capped, false)) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            size_t out_written = 0;
+            const auto st = trist::fsio::write(fd, reinterpret_cast<const void*>(src_va), capped, out_written);
+            frame->rax = (st == trist::fsio::IoStatus::Ok)
+                             ? static_cast<uint64_t>(out_written)
+                             : static_cast<uint64_t>(-1);
+            return;
+        }
         case 9: { // sys_yield()
             asm volatile("pause");
+            frame->rax = 0;
+            return;
+        }
+        case 10: { // sys_poll_key() -> ASCII char or 0 if none
+            trist::drivers::xhci::poll_hid();
+            char ch = 0;
+            if (trist::drivers::keyboard().poll_char(ch) || trist::drivers::serial::try_read_char(ch)) {
+                frame->rax = static_cast<uint64_t>(static_cast<uint8_t>(ch));
+            } else {
+                frame->rax = 0;
+            }
+            return;
+        }
+        case 11: { // sys_sleep_ms(uint64_t ms)
+            const uint64_t ms = (frame->rdi > 60000ULL) ? 60000ULL : frame->rdi;
+            const uint64_t t0 = uptime_ms_from_pit();
+            while ((uptime_ms_from_pit() - t0) < ms) {
+                asm volatile("sti; hlt; cli");
+            }
+            frame->rax = 0;
+            return;
+        }
+        case 12: { // sys_clear_screen(uint8_t attr)
+            trist::console_set_color(static_cast<uint8_t>(frame->rdi & 0xFFu));
+            trist::console_init();
+            frame->rax = 0;
+            return;
+        }
+        case 13: { // sys_draw_rect((x<<32)|y, (w<<32)|h, rgb)
+            const int32_t x = static_cast<int32_t>(frame->rdi >> 32);
+            const int32_t y = static_cast<int32_t>(frame->rdi & 0xFFFFFFFFULL);
+            const int32_t w = static_cast<int32_t>(frame->rsi >> 32);
+            const int32_t h = static_cast<int32_t>(frame->rsi & 0xFFFFFFFFULL);
+            const uint32_t rgb = static_cast<uint32_t>(frame->rdx & 0x00FFFFFFu);
+            if (trist::drivers::fb_console::is_active()) {
+                trist::drivers::fb_console::fill_rect_px(x, y, w, h, rgb);
+                frame->rax = 0;
+            } else {
+                frame->rax = static_cast<uint64_t>(-1);
+            }
+            return;
+        }
+        case 14: { // sys_draw_text((x<<32)|y, const char* str, fg_rgb)
+            const int32_t x = static_cast<int32_t>(frame->rdi >> 32);
+            const int32_t y = static_cast<int32_t>(frame->rdi & 0xFFFFFFFFULL);
+            const uint64_t str_va = frame->rsi;
+            const uint32_t fg = static_cast<uint32_t>(frame->rdx & 0x00FFFFFFu);
+            char tmp[256]{};
+            size_t len = 0;
+            const auto* up = reinterpret_cast<const char*>(str_va);
+            while (len + 1 < sizeof(tmp) && validate_user_ptr(str_va + len, 1, false)) {
+                tmp[len] = up[len];
+                if (tmp[len] == '\0') break;
+                ++len;
+            }
+            tmp[sizeof(tmp) - 1] = '\0';
+            if (len > 0 && trist::drivers::fb_console::is_active()) {
+                trist::drivers::fb_console::draw_text_px(x, y, tmp, fg, 0, true);
+                frame->rax = 0;
+            } else if (len > 0) {
+                trist::console_write_line(tmp);
+                frame->rax = 0;
+            } else {
+                frame->rax = static_cast<uint64_t>(-1);
+            }
+            return;
+        }
+        case 15: { // sys_play_tone(uint16_t freq, uint16_t ms)
+            const uint16_t freq = static_cast<uint16_t>(frame->rdi & 0xFFFFu);
+            const uint16_t ms = static_cast<uint16_t>(frame->rsi & 0xFFFFu);
+            frame->rax = trist::audio::play_tone(freq, ms) ? 0ULL : static_cast<uint64_t>(-1);
+            return;
+        }
+        case 16: { // sys_get_random()
+            static uint64_t s_rng = 0x5452495354343200ULL;
+            s_rng ^= uptime_ms_from_pit();
+            frame->rax = trist_c_xorshift64(&s_rng);
+            return;
+        }
+        case 17: { // sys_get_screen_info(uint32_t out[4]: w, h, is_gfx, reserved)
+            const uint64_t out_va = frame->rdi;
+            if (!validate_user_ptr(out_va, 16, true)) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            auto* out = reinterpret_cast<uint32_t*>(out_va);
+            if (trist::drivers::fb_console::is_active()) {
+                out[0] = trist::drivers::fb_console::width_px();
+                out[1] = trist::drivers::fb_console::height_px();
+                out[2] = 1u;
+            } else {
+                out[0] = 80u;
+                out[1] = 25u;
+                out[2] = 0u;
+            }
+            out[3] = 0u;
+            frame->rax = 0;
+            return;
+        }
+        case 18: { // sys_get_mouse(int32_t out[4]: x, y, buttons, 0)
+            const uint64_t out_va = frame->rdi;
+            if (!validate_user_ptr(out_va, 16, true)) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            trist::drivers::xhci::poll_hid();
+            trist::drivers::mouse().poll();
+            const auto& ms = trist::drivers::mouse().state();
+            auto* out = reinterpret_cast<int32_t*>(out_va);
+            out[0] = ms.x;
+            out[1] = ms.y;
+            out[2] = (ms.left_down ? 1 : 0) | (ms.right_down ? 2 : 0) | (ms.middle_down ? 4 : 0);
+            out[3] = ms.ps2_present ? 1 : 0;
+            frame->rax = 0;
+            return;
+        }
+        case 19: { // sys_security_mode() -> 0 = BFU (keys purged), 1 = AFU (keys in RAM)
+            frame->rax = trist::security::is_afu() ? 1ULL : 0ULL;
+            return;
+        }
+        case 20: { // sys_getpid() -> current PCB pid (or 0)
+            auto* pt = trist::process_table();
+            const auto* cur = pt ? pt->current() : nullptr;
+            frame->rax = cur ? static_cast<uint64_t>(cur->pid) : 0ULL;
+            return;
+        }
+        case 21: { // sys_alloc_pages(uint64_t base_va, uint64_t num_pages) -> mapped base_va or -1
+            uint64_t req_va = frame->rdi & ~0xFFFULL;
+            uint64_t pages = frame->rsi;
+            if (pages == 0 || pages > 64 || !trist::vm::is_initialized()) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            if (req_va == 0) req_va = 0x0000000010000000ULL; // default user heap base
+            const uint64_t cr3 = trist::vm::current_cr3();
+            bool ok = true;
+            uint64_t mapped = 0;
+            for (; mapped < pages; ++mapped) {
+                const uint64_t va = req_va + mapped * trist::vm::kPageSize;
+                if (!trist::vm::is_user_address(va)) { ok = false; break; }
+                const uint64_t phys = trist::pmm::alloc_frame();
+                if (phys == 0) { ok = false; break; }
+                auto* dst = static_cast<uint8_t*>(trist::vm::phys_to_virt(phys));
+                for (size_t z = 0; z < trist::vm::kPageSize; ++z) dst[z] = 0;
+                const auto flags = trist::proc::MapFlags::Read |
+                                   trist::proc::MapFlags::Write |
+                                   trist::proc::MapFlags::UserAccessible;
+                if (trist::vm::map_page(cr3, va, phys, flags) != trist::vm::Status::Ok) {
+                    trist::pmm::free_frame(phys);
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) {
+                if (mapped > 0) (void)trist::vm::unmap_range(cr3, req_va, mapped * trist::vm::kPageSize, true);
+                frame->rax = static_cast<uint64_t>(-1);
+            } else {
+                frame->rax = req_va;
+            }
+            return;
+        }
+        case 22: { // sys_sched_stats(uint64_t out[4]: pid, cpu_ticks, total_procs, uptime_ms)
+            const uint64_t out_va = frame->rdi;
+            if (!validate_user_ptr(out_va, 32, true)) {
+                frame->rax = static_cast<uint64_t>(-1);
+                return;
+            }
+            auto* pt = trist::process_table();
+            const auto* cur = pt ? pt->current() : nullptr;
+            auto* out = reinterpret_cast<uint64_t*>(out_va);
+            out[0] = cur ? cur->pid : 0ULL;
+            out[1] = cur ? cur->total_cpu_ticks : 0ULL;
+            out[2] = g_ticks;
+            out[3] = uptime_ms_from_pit();
             frame->rax = 0;
             return;
         }
@@ -280,10 +481,22 @@ extern "C" void trist_interrupt_dispatch(InterruptFrame* frame) {
         const uint8_t irq = static_cast<uint8_t>(vec - 32);
         if (irq == 0) {
             ++g_ticks;
+            if (auto* pt = trist::process_table()) {
+                pt->tick_scheduler(1);
+            }
         } else if (irq == 1) {
             while (inb(0x64) & 0x01) {
+                const uint8_t status = inb(0x64);
                 const uint8_t sc = inb(0x60);
-                trist::drivers::keyboard().feed_scancode(sc);
+                if (status & 0x20u) trist::drivers::mouse().feed_ps2_byte(sc);
+                else trist::drivers::keyboard().feed_scancode(sc);
+            }
+        } else if (irq == 12) {
+            while (inb(0x64) & 0x01) {
+                const uint8_t status = inb(0x64);
+                const uint8_t byte = inb(0x60);
+                if (status & 0x20u) trist::drivers::mouse().feed_ps2_byte(byte);
+                else trist::drivers::keyboard().feed_scancode(byte);
             }
         }
         send_pic_eoi(irq);
@@ -291,13 +504,34 @@ extern "C" void trist_interrupt_dispatch(InterruptFrame* frame) {
     }
 
     // CPU Exceptions (0..31)
+    uint64_t fault_cr2 = 0;
+    if (vec == 14) {
+        asm volatile("mov %%cr2, %0" : "=r"(fault_cr2));
+    } else if (vec == 7) {
+        // Recover cleanly from #NM (Device Not Available / CR0.TS)
+        asm volatile("clts");
+        return;
+    }
+
     const bool from_user = (frame->cs & 0x3ULL) == 3ULL;
     if (from_user && g_in_sync_user_exec) {
+        if (auto* pt = trist::process_table()) {
+            if (auto* cur = pt->current()) {
+                pt->record_fault(cur->pid, static_cast<uint32_t>(vec), frame->rip, fault_cr2);
+            }
+        }
+        trist::services::log_event("faultd", trist::services::EventSeverity::Warning, exception_name(vec));
         trist::console_write("[user fault] ");
         trist::console_write(exception_name(vec));
         trist::console_write(" at RIP=0x");
         trist::console_write_hex(frame->rip);
-        trist::console_write_line(" - terminating user process.");
+        if (vec == 14) {
+            trist::console_write(" CR2=0x");
+            trist::console_write_hex(fault_cr2);
+        }
+        trist::console_write(" err=0x");
+        trist::console_write_hex(frame->error_code);
+        trist::console_write_line(" - recovered and terminated user process.");
         g_in_sync_user_exec = false;
         if (g_saved_kernel_cr3 != 0 && trist::vm::is_initialized()) {
             trist::vm::activate_address_space(g_saved_kernel_cr3);
