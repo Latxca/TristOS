@@ -58,8 +58,10 @@ KERNEL_OBJECTS := \
 	$(BUILD)/ntfs.o \
 	$(BUILD)/partitions.o \
 	$(BUILD)/pcb.o \
+	$(BUILD)/pe_loader.o \
 	$(BUILD)/pmm.o \
 	$(BUILD)/texe.o \
+	$(BUILD)/tls.o \
 	$(BUILD)/vm.o \
 	$(BUILD)/clock.o \
 	$(BUILD)/users.o \
@@ -76,6 +78,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/drivers.o \
 	$(BUILD)/processes.o \
 	$(BUILD)/services.o \
+	$(BUILD)/security_vault.o \
 	$(BUILD)/telephony.o \
 	$(BUILD)/api.o \
 	$(BUILD)/fs_io.o \
