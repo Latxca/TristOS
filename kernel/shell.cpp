@@ -10,6 +10,8 @@
 #include "drivers/hda.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/intel_uhd.hpp"
+#include "drivers/intel_wifi.hpp"
+#include "drivers/platform_intel_dell.hpp"
 #include "drivers/power.hpp"
 #include "drivers/rtl8822be.hpp"
 #include "drivers/sdhci.hpp"
@@ -1077,10 +1079,12 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         video::run_codec_self_test();
     } else if (str_eq_ci(cmd, "hwinfo")) {
         drivers::hp_stream::show_summary();
+        drivers::platform_intel_dell::show_summary();
         drivers::intel_uhd::show_status();
         drivers::xhci::show_ports();
         drivers::hda::show_status();
         drivers::rtl8822be::show_status();
+        drivers::intel_wifi::show_status();
         drivers::power::show_status();
     } else if (str_eq_ci(cmd, "battery")) {
         drivers::power::refresh();
@@ -1088,11 +1092,17 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
     } else if (str_eq_ci(cmd, "wifi")) {
         if (argc > 1 && str_eq_ci(argv[1], "off")) {
             drivers::rtl8822be::disconnect_link();
+            drivers::intel_wifi::disconnect_link();
             out_line("Wi-Fi radio turned OFF.");
         } else if (argc > 2 && str_eq_ci(argv[1], "connect")) {
-            out_line(drivers::rtl8822be::connect_network(argv[2]) ? "Wi-Fi profile active." : "No Wi-Fi adapter detected.");
+            const char* pass = (argc > 3) ? argv[3] : "";
+            const bool ok = drivers::intel_wifi::is_initialized()
+                                ? drivers::intel_wifi::connect_wpa2(argv[2], pass)
+                                : drivers::rtl8822be::connect_network(argv[2]);
+            out_line(ok ? "Wi-Fi profile active." : "No Wi-Fi adapter detected.");
         } else {
             drivers::rtl8822be::show_status();
+            drivers::intel_wifi::show_status();
         }
     } else if (str_eq_ci(cmd, "brightness")) {
         if (argc < 2) {
