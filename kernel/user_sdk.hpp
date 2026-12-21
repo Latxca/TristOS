@@ -32,6 +32,16 @@ inline int64_t syscall3(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2) {
     return ret;
 }
 
+// Fast hardware SYSCALL/SYSRET entry (IA32_LSTAR)
+inline int64_t syscall3_fast(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2) {
+    int64_t ret = 0;
+    asm volatile("syscall"
+                 : "=a"(ret)
+                 : "a"(nr), "D"(a0), "S"(a1), "d"(a2)
+                 : "rcx", "r11", "memory");
+    return ret;
+}
+
 inline int64_t write_console(const char* buf, size_t len) { return syscall3(1, reinterpret_cast<uint64_t>(buf), len, 0); }
 [[noreturn]] inline void exit(int32_t code) { (void)syscall3(2, static_cast<uint64_t>(code), 0, 0); for (;;) {} }
 inline uint64_t uptime_ms() { return static_cast<uint64_t>(syscall3(4, 0, 0, 0)); }
@@ -105,6 +115,8 @@ struct FederalComplianceStatus {
 
 inline int32_t get_user_age(UserAgeInfo* out) { return static_cast<int32_t>(syscall3(23, reinterpret_cast<uint64_t>(out), 0, 0)); }
 inline int32_t get_compliance_status(FederalComplianceStatus* out) { return static_cast<int32_t>(syscall3(24, reinterpret_cast<uint64_t>(out), 0, 0)); }
+inline int32_t spawn_texe(const char* path) { return static_cast<int32_t>(syscall3(25, reinterpret_cast<uint64_t>(path), 0, 0)); }
+inline int32_t kill_pid(uint32_t pid) { return static_cast<int32_t>(syscall3(26, pid, 0, 0)); }
 inline const char* age_bracket_name(uint8_t bracket) {
     switch (bracket) {
         case kAgeUnder13: return "Under 13";

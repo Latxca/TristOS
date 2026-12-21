@@ -339,55 +339,58 @@ void release_image(LoadedImage* image) {
     zero_bytes(image, sizeof(*image));
 }
 
-Status execute_in_ring3(trist::fs::Volume* vol,
-                        const char* path,
-                        void* proc_table_ptr,
-                        uint32_t uid,
-                        uint32_t gid,
-                        int32_t* out_exit_code) {
+bool prepare_ring3_address_space(trist::fs::Volume* vol,
+                                 const char* path,
+                                 LoadedImage* out_image,
+                                 uint64_t* out_cr3,
+                                 size_t* out_code_pages,
+                                 uint64_t* out_entry_va,
+                                 uint64_t* out_stack_top,
+                                 size_t* out_stack_pages,
+                                 Status* out_err) {
     if (vol == nullptr || path == nullptr || !trist::vm::is_initialized()) {
-        return Status::InvalidArg;
+        *out_err = Status::InvalidArg;
+        return false;
     }
 
     LoadOptions opts{};
     opts.require_signature = false;
     opts.allow_raw_payload = false;
-    LoadedImage image{};
-    const Status ld_st = load_from_volume(vol, path, opts, &image);
+    const Status ld_st = load_from_volume(vol, path, opts, out_image);
     if (ld_st != Status::Ok) {
-        return ld_st;
+        *out_err = ld_st;
+        return false;
     }
-    if (image.payload_size == 0 || image.info.entry_offset >= image.payload_size) {
-        release_image(&image);
-        return Status::TruncatedImage;
+    if (out_image->payload_size == 0 || out_image->info.entry_offset >= out_image->payload_size) {
+        release_image(out_image);
+        *out_err = Status::TruncatedImage;
+        return false;
     }
 
     uint64_t cr3_phys = 0;
     if (trist::vm::create_address_space(&cr3_phys) != trist::vm::Status::Ok || cr3_phys == 0) {
-        release_image(&image);
-        return Status::IoError;
+        release_image(out_image);
+        *out_err = Status::IoError;
+        return false;
     }
 
     constexpr uint64_t kCodeBase = 0x0000000000400000ULL;
     constexpr uint64_t kStackTop = 0x00007FFFFFFFE000ULL;
     constexpr size_t kStackPages = 4; // 16 KiB
 
-    const size_t total_data_bytes = static_cast<size_t>(image.info.code_size + image.info.bss_size);
+    const size_t total_data_bytes = static_cast<size_t>(out_image->info.code_size + out_image->info.bss_size);
     const size_t code_pages = (total_data_bytes + trist::vm::kPageSize - 1) / trist::vm::kPageSize;
 
     bool map_ok = true;
     for (size_t p = 0; p < code_pages; ++p) {
         const uint64_t phys = trist::pmm::alloc_frame();
-        if (phys == 0) {
-            map_ok = false;
-            break;
-        }
+        if (phys == 0) { map_ok = false; break; }
         auto* dst = static_cast<uint8_t*>(trist::vm::phys_to_virt(phys));
         const size_t file_off = p * trist::vm::kPageSize;
-        if (file_off < image.payload_size) {
-            const size_t remain = image.payload_size - file_off;
+        if (file_off < out_image->payload_size) {
+            const size_t remain = out_image->payload_size - file_off;
             const size_t chunk = (remain < trist::vm::kPageSize) ? remain : trist::vm::kPageSize;
-            copy_bytes(dst, image.payload + file_off, chunk);
+            copy_bytes(dst, out_image->payload + file_off, chunk);
         }
         const trist::proc::MapFlags flags =
             trist::proc::MapFlags::Read |
@@ -404,10 +407,7 @@ Status execute_in_ring3(trist::fs::Volume* vol,
         const uint64_t stack_base = kStackTop - kStackPages * trist::vm::kPageSize;
         for (size_t s = 0; s < kStackPages; ++s) {
             const uint64_t phys = trist::pmm::alloc_frame();
-            if (phys == 0) {
-                map_ok = false;
-                break;
-            }
+            if (phys == 0) { map_ok = false; break; }
             const trist::proc::MapFlags sflags =
                 trist::proc::MapFlags::Read |
                 trist::proc::MapFlags::Write |
@@ -424,10 +424,35 @@ Status execute_in_ring3(trist::fs::Volume* vol,
         (void)trist::vm::unmap_range(cr3_phys, kCodeBase, code_pages * trist::vm::kPageSize, true);
         (void)trist::vm::unmap_range(cr3_phys, kStackTop - kStackPages * trist::vm::kPageSize, kStackPages * trist::vm::kPageSize, true);
         (void)trist::vm::destroy_address_space(cr3_phys);
-        release_image(&image);
-        return Status::IoError;
+        release_image(out_image);
+        *out_err = Status::IoError;
+        return false;
     }
 
+    *out_cr3 = cr3_phys;
+    *out_code_pages = code_pages;
+    *out_entry_va = kCodeBase + out_image->info.entry_offset;
+    *out_stack_top = kStackTop;
+    *out_stack_pages = kStackPages;
+    *out_err = Status::Ok;
+    return true;
+}
+
+Status execute_in_ring3(trist::fs::Volume* vol,
+                        const char* path,
+                        void* proc_table_ptr,
+                        uint32_t uid,
+                        uint32_t gid,
+                        int32_t* out_exit_code) {
+    LoadedImage image{};
+    uint64_t cr3_phys = 0, entry_va = 0, stack_top = 0;
+    size_t code_pages = 0, stack_pages = 0;
+    Status err = Status::Ok;
+    if (!prepare_ring3_address_space(vol, path, &image, &cr3_phys, &code_pages, &entry_va, &stack_top, &stack_pages, &err)) {
+        return err;
+    }
+
+    constexpr uint64_t kCodeBase = 0x0000000000400000ULL;
     auto* proc_table = static_cast<trist::proc::ProcessTable*>(proc_table_ptr);
     trist::proc::Pcb* pcb = nullptr;
     if (proc_table != nullptr) {
@@ -438,8 +463,7 @@ Status execute_in_ring3(trist::fs::Volume* vol,
         }
     }
 
-    const uint64_t entry_va = kCodeBase + image.info.entry_offset;
-    const int32_t exit_code = trist::arch::x86_64::run_user_image_sync(entry_va, kStackTop, cr3_phys);
+    const int32_t exit_code = trist::arch::x86_64::run_user_image_sync(entry_va, stack_top, cr3_phys);
     if (out_exit_code != nullptr) {
         *out_exit_code = exit_code;
     }
@@ -449,9 +473,39 @@ Status execute_in_ring3(trist::fs::Volume* vol,
     }
 
     (void)trist::vm::unmap_range(cr3_phys, kCodeBase, code_pages * trist::vm::kPageSize, true);
-    (void)trist::vm::unmap_range(cr3_phys, kStackTop - kStackPages * trist::vm::kPageSize, kStackPages * trist::vm::kPageSize, true);
+    (void)trist::vm::unmap_range(cr3_phys, stack_top - stack_pages * trist::vm::kPageSize, stack_pages * trist::vm::kPageSize, true);
     (void)trist::vm::destroy_address_space(cr3_phys);
     release_image(&image);
+    return Status::Ok;
+}
+
+Status spawn_in_ring3(trist::fs::Volume* vol,
+                      const char* path,
+                      void* proc_table_ptr,
+                      uint32_t uid,
+                      uint32_t gid,
+                      uint32_t* out_pid) {
+    if (!proc_table_ptr) return Status::InvalidArg;
+    LoadedImage image{};
+    uint64_t cr3_phys = 0, entry_va = 0, stack_top = 0;
+    size_t code_pages = 0, stack_pages = 0;
+    Status err = Status::Ok;
+    if (!prepare_ring3_address_space(vol, path, &image, &cr3_phys, &code_pages, &entry_va, &stack_top, &stack_pages, &err)) {
+        return err;
+    }
+
+    auto* proc_table = static_cast<trist::proc::ProcessTable*>(proc_table_ptr);
+    trist::proc::Pcb* pcb = trist::proc::create_process_from_texe(proc_table, image, 1, uid, gid, cr3_phys);
+    release_image(&image);
+    if (!pcb) {
+        constexpr uint64_t kCodeBase = 0x0000000000400000ULL;
+        (void)trist::vm::unmap_range(cr3_phys, kCodeBase, code_pages * trist::vm::kPageSize, true);
+        (void)trist::vm::unmap_range(cr3_phys, stack_top - stack_pages * trist::vm::kPageSize, stack_pages * trist::vm::kPageSize, true);
+        (void)trist::vm::destroy_address_space(cr3_phys);
+        return Status::IoError;
+    }
+    pcb->state = trist::proc::State::Ready;
+    if (out_pid) *out_pid = pcb->pid;
     return Status::Ok;
 }
 

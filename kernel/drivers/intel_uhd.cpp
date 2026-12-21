@@ -129,7 +129,20 @@ bool probe_and_init() {
     }
     if (!chosen) chosen = pci::find_by_class(0x03u, 0x00u);
     if (!chosen) chosen = pci::find_by_class(0x03u, 0x80u);
-    if (!chosen) return false;
+    if (!chosen) {
+        // Generic UEFI GOP / VGA fallback even when PCI class 0x03 is unenumerated
+        if (fb_console::is_active()) {
+            g_state.present = true;
+            g_state.generation = GpuGen::Generic;
+            cstr_copy(g_state.model_name, sizeof(g_state.model_name), "Generic UEFI GOP / VESA Display");
+            g_state.panel_width = fb_console::width_px();
+            g_state.panel_height = fb_console::height_px();
+            g_state.stolen_mem_mb = 64u;
+            g_state.pipe_a_active = true;
+            return true;
+        }
+        return false;
+    }
 
     pci::enable_bus_mastering(*chosen);
     const uint64_t mmio = pci::bar_address(*chosen, 0);

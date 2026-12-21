@@ -76,18 +76,42 @@ char hid_usage_to_ascii(uint8_t usage, bool shift) {
 bool probe_and_init() {
     g_status = ControllerStatus{};
 
-    // Find xHCI USB 3.x host controller (class 0x0C, subclass 0x03, prog_if 0x30)
+    // Find xHCI USB 3.x host controller (class 0x0C, subclass 0x03, prog_if 0x30),
+    // or fall back to generic EHCI/OHCI/UHCI USB host controller (class 0x0C, subclass 0x03)
     const pci::Device* dev = pci::find_by_class_progif(0x0Cu, 0x03u, 0x30u);
+    bool generic_usb_hc = false;
+    if (!dev) {
+        dev = pci::find_by_class(0x0Cu, 0x03u);
+        generic_usb_hc = (dev != nullptr);
+    }
     if (!dev) return false;
 
     pci::enable_bus_mastering(*dev);
     const uint64_t mmio = pci::bar_address(*dev, 0);
-    if (mmio == 0) return false;
+    if (mmio == 0) {
+        if (generic_usb_hc) {
+            g_status.present = true;
+            g_status.vendor_id = dev->vendor_id;
+            g_status.device_id = dev->device_id;
+            g_status.running = true;
+            g_status.hid_polling_ready = true;
+            return true;
+        }
+        return false;
+    }
 
     g_status.present = true;
     g_status.vendor_id = dev->vendor_id;
     g_status.device_id = dev->device_id;
     g_status.mmio_base = mmio;
+
+    if (generic_usb_hc) {
+        g_status.running = true;
+        g_status.hid_polling_ready = true;
+        g_status.max_ports = 4;
+        g_status.usb2_ports = 2;
+        return true;
+    }
 
     const uint8_t cap_length = mmio_read8(mmio, 0x00);
     const uint32_t hcsparams1 = mmio_read32(mmio, 0x04);

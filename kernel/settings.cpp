@@ -7,6 +7,7 @@
 #include "devices.hpp"
 #include "kernel.hpp"
 #include "net.hpp"
+#include "services.hpp"
 #include "store_ota.hpp"
 #include "users.hpp"
 #include "version.hpp"
@@ -304,6 +305,30 @@ void compliance_region_menu() {
     }
 }
 
+void personalization_menu() {
+    auto* sec = trist::security_state();
+    for (;;) {
+        console_write_line("");
+        console_write_line("--- Personalization & Wallpapers ---");
+        if (sec) {
+            console_write("  Theme:     "); console_write_line(services::theme_name(sec->theme));
+            console_write("  Wallpaper: "); console_write_line(services::wallpaper_name(sec->wallpaper));
+        }
+        console_write_line("  1-6: Wallpaper (1=Horizon 2=BlissHills 3=Grid 4=Aurora 5=Mosaic 6=Starfield)");
+        console_write_line("  7-9: Theme (7=Teal 8=Midnight 9=Slate)   0: Back");
+        console_write("personalize> ");
+        char line[16];
+        console_read_line(line, sizeof(line), true);
+        if (str_eq(line, "0")) return;
+        if (!sec) continue;
+        if (line[0] >= '1' && line[0] <= '6' && line[1] == '\0') {
+            services::set_wallpaper(sec, static_cast<services::WallpaperStyle>(line[0] - '1'));
+        } else if (str_eq(line, "7")) services::set_theme(sec, services::DesktopTheme::ClassicTeal);
+        else if (str_eq(line, "8")) services::set_theme(sec, services::DesktopTheme::MidnightBlue);
+        else if (str_eq(line, "9")) services::set_theme(sec, services::DesktopTheme::SlateDark);
+    }
+}
+
 void about_system_menu() {
     console_write_line("");
     console_write_line("--- About TristOS ---");
@@ -353,7 +378,8 @@ void settings_app() {
         console_write_line("  4 - About TristOS & System Info");
         console_write_line("  5 - Trist Store & OTA Update Servers");
         console_write_line("  6 - Federal Law, Region & Age Assurance");
-        console_write_line("  7 - Reset settings to defaults");
+        console_write_line("  7 - Personalization, Themes & Wallpapers");
+        console_write_line("  8 - Reset settings to defaults");
         console_write_line("  0 - Exit Settings");
         console_write("settings> ");
 
@@ -376,6 +402,8 @@ void settings_app() {
         } else if (str_eq(line, "6")) {
             compliance_region_menu();
         } else if (str_eq(line, "7")) {
+            personalization_menu();
+        } else if (str_eq(line, "8")) {
             settings_init();
             console_set_color(g_settings.vga_attr);
             console_write_line("All settings restored to defaults.");

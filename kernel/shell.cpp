@@ -13,9 +13,12 @@
 #include "crypto.hpp"
 #include "drivers/fb_console.hpp"
 #include "drivers/hda.hpp"
+#include "drivers/bluetooth.hpp"
+#include "drivers/camera.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/intel_uhd.hpp"
 #include "drivers/intel_wifi.hpp"
+#include "drivers/mic.hpp"
 #include "drivers/pci.hpp"
 #include "drivers/platform_intel_dell.hpp"
 #include "drivers/power.hpp"
@@ -27,6 +30,7 @@
 #include "net.hpp"
 #include "ntfs.hpp"
 #include "partitions.hpp"
+#include "pcb.hpp"
 #include "pe_loader.hpp"
 #include "pmm.hpp"
 #include "processes.hpp"
@@ -36,6 +40,7 @@
 #include "storage.hpp"
 #include "store_ota.hpp"
 #include "telephony.hpp"
+#include "texe.hpp"
 #include "users.hpp"
 #include "video.hpp"
 
@@ -672,9 +677,10 @@ void print_help() {
     out_line("  Env/Console: CLS/CLEAR, COLOR, PROMPT, ECHO, PAUSE, SET/ENV/EXPORT/UNSET, PATH,");
     out_line("               HISTORY, TITLE, WHICH, ALIAS, CMDHOST [status|history|title|restart]");
     out_line("  Sys/HW/PCI:  VER, VOL, LICENSE, WHOAMI, HOSTNAME, DATE/TIME, UPTIME, MEM/FREE,");
-    out_line("               UNAME [-a], CPUINFO, PCI/LSPCI, USB/LSUSB, GPU, AUDIO/HDA, HWINFO,");
-    out_line("               BATTERY, WIFI, BRIGHTNESS, SYSTEMINFO/TASKMGR, SERVICES, KILL, DMESG,");
-    out_line("               LSBLK, CHKDSK, DISKPART, SYNC, REBOOT, SHUTDOWN, EXIT");
+    out_line("               UNAME [-a], CPUINFO, PCI/LSPCI, USB/LSUSB, GPU, AUDIO/HDA, CAMERA, MIC,");
+    out_line("               BT, HWINFO, BATTERY, WIFI, BRIGHTNESS, PS, SCHEDTEST, SYSTEMINFO/TASKMGR,");
+    out_line("               SERVICES, KILL, DMESG, LSBLK, DF/TRISTFS [format|mkpart|disks], FORMAT,");
+    out_line("               CHKDSK, DISKPART, SYNC, REBOOT, SHUTDOWN, EXIT");
     out_line("  Sec/Law/Net: AGEAPI, COMPLIANCE, USERREGION, LOCK [bfu], UNLOCK, SECURITY, JOURNAL,");
     out_line("               CACLS, SHA256SUM, IPCONFIG, DHCP, PING, NSLOOKUP, SNTP, HTTP, NETSAFETY");
     out_line("  Apps/Other:  EXPLORER/DESKTOP, SYSTEMUI, CONTROLPANEL, BACKUP, CALENDAR, CONTACTS,");
@@ -1334,14 +1340,165 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
             }
         }
     } else if (str_eq_ci(cmd, "bt")) {
-        const auto& bti = drivers::rtl8822be::bt_info();
         if (argc > 1 && str_eq_ci(argv[1], "scan")) {
-            out_line(drivers::rtl8822be::bt_hci_reset_and_scan() ? "BT 4.2 HCI reset + inquiry scan active." : "BT combo offline.");
+            (void)drivers::rtl8822be::bt_hci_reset_and_scan();
+            (void)drivers::bluetooth::scan_nearby();
+            drivers::bluetooth::show_status();
+        } else if (argc > 1 && str_eq_ci(argv[1], "on")) {
+            (void)drivers::bluetooth::set_radio(true);
+            drivers::bluetooth::show_status();
+        } else if (argc > 1 && str_eq_ci(argv[1], "off")) {
+            (void)drivers::bluetooth::set_radio(false);
+            drivers::bluetooth::show_status();
+        } else if (argc > 1 && str_eq_ci(argv[1], "reset")) {
+            (void)drivers::bluetooth::hci_reset();
+            drivers::bluetooth::show_status();
         } else if (argc > 2 && str_eq_ci(argv[1], "pair")) {
             out_line(drivers::rtl8822be::bt_pair_device(argv[2]) ? "Paired BT device." : "Pair failed.");
         } else {
-            out("Bluetooth 4.2 HCI: "); out_line(bti.hci_ready ? "READY" : "inactive");
-            out("  Paired count="); out_u64(bti.paired_count); out_line("");
+            drivers::bluetooth::show_status();
+            const auto& bti = drivers::rtl8822be::bt_info();
+            if (bti.paired_count > 0) {
+                out("  RTL combo paired count="); out_u64(bti.paired_count); out_line("");
+            }
+        }
+    } else if (str_eq_ci(cmd, "camera")) {
+        if (argc > 1 && str_eq_ci(argv[1], "mute")) {
+            drivers::camera::set_cutoff(true);
+        } else if (argc > 1 && str_eq_ci(argv[1], "unmute")) {
+            drivers::camera::set_cutoff(false);
+        } else if (argc > 1 && str_eq_ci(argv[1], "capture")) {
+            static uint32_t tmp_px[160 * 120]{};
+            uint32_t w = 0, h = 0;
+            out_line(drivers::camera::capture_frame(tmp_px, 160 * 120, &w, &h)
+                         ? "Camera frame captured."
+                         : "Camera blocked (privacy cutoff ON) or offline.");
+        }
+        drivers::camera::show_status();
+    } else if (str_eq_ci(cmd, "mic")) {
+        if (argc > 1 && str_eq_ci(argv[1], "mute")) {
+            drivers::mic::set_mute(true);
+        } else if (argc > 1 && str_eq_ci(argv[1], "unmute")) {
+            drivers::mic::set_mute(false);
+        } else if (argc > 1 && str_eq_ci(argv[1], "test")) {
+            int16_t pcm[512]{};
+            const size_t n = drivers::mic::capture_samples(pcm, 512);
+            out("Mic samples captured="); out_u64(n); out_line("");
+        }
+        drivers::mic::show_status();
+    } else if (str_eq_ci(cmd, "tristfs") || str_eq_ci(cmd, "df") || str_eq_ci(cmd, "format")) {
+        if (str_eq_ci(cmd, "format") || (argc >= 2 && str_eq_ci(argv[1], "format"))) {
+            const size_t disk_arg = str_eq_ci(cmd, "format") ? 1u : 2u;
+            const size_t part_arg = disk_arg + 1u;
+            if (argc <= disk_arg) {
+                out_line("Usage: FORMAT <disk_idx> [part_1..4]  (formats drive or partition as TristFS 2.0)");
+            } else {
+                const uint32_t didx = parse_u32_simple(argv[disk_arg], 999);
+                auto* dev = storage::get_device_by_index(didx);
+                if (!dev) {
+                    out_line("Invalid disk index (run LSBLK to list drives).");
+                } else if (argc > part_arg) {
+                    const uint32_t pnum = parse_u32_simple(argv[part_arg], 0);
+                    partitions::MbrSector mbr{};
+                    const auto rst = partitions::read_mbr(dev, &mbr);
+                    partitions::Status fst = partitions::Status::InvalidArg;
+                    if (rst == partitions::Status::Ok && partitions::is_gpt_protective_mbr(mbr)) {
+                        fst = partitions::format_gpt_partition_tristfs(dev, pnum);
+                    } else if (pnum >= 1 && pnum <= 4) {
+                        fst = partitions::format_mbr_partition_tristfs(dev, static_cast<uint8_t>(pnum - 1));
+                    }
+                    out("TristFS partition format -> "); out_line(partitions::status_to_string(fst));
+                } else {
+                    const auto st = fs::format_drive(nullptr, dev, true, false);
+                    out("TristFS whole-drive partition & format -> "); out_line(fs::status_to_string(st));
+                }
+            }
+        } else if (argc >= 3 && str_eq_ci(argv[1], "mkpart")) {
+            const uint32_t didx = parse_u32_simple(argv[2], 999);
+            auto* dev = storage::get_device_by_index(didx);
+            if (!dev) {
+                out_line("Invalid disk index.");
+            } else {
+                const bool want_gpt = (argc >= 4 && str_eq_ci(argv[3], "gpt")) || (argc >= 5 && str_eq_ci(argv[4], "gpt"));
+                const uint64_t mb = (argc >= 4 && argv[3][0] >= '0' && argv[3][0] <= '9')
+                                        ? parse_u32_simple(argv[3], 0)
+                                        : 0;
+                if (want_gpt) {
+                    out("GPT partition + TristFS -> ");
+                    out_line(fs::status_to_string(fs::format_drive(nullptr, dev, true, true)));
+                } else {
+                    partitions::MbrSector mbr{};
+                    uint8_t slot = 0;
+                    if (partitions::read_mbr(dev, &mbr) == partitions::Status::Ok) {
+                        while (slot < 4 && (mbr.entries[slot].type != partitions::kTypeEmpty || mbr.entries[slot].sector_count > 0)) {
+                            ++slot;
+                        }
+                    }
+                    out("Create partition + TristFS -> ");
+                    out_line(fs::status_to_string(fs::make_partition(dev, slot, mb, slot == 0, true)));
+                }
+            }
+        } else if (argc >= 2 && str_eq_ci(argv[1], "disks")) {
+            const size_t n = storage::device_count();
+            for (size_t i = 0; i < n; ++i) {
+                auto* d = storage::get_device_by_index(i);
+                if (!d) continue;
+                partitions::MbrSector mbr{};
+                const auto mst = partitions::read_mbr(d, &mbr);
+                out("  ["); out_u64(i); out("] "); out(d->info().name);
+                out("  "); out_u64(d->info().total_bytes() / (1024ULL * 1024ULL)); out(" MiB  table=");
+                if (mst == partitions::Status::NoMbr) out_line("RAW");
+                else if (partitions::is_gpt_protective_mbr(mbr)) out_line("GPT");
+                else out_line("MBR");
+            }
+        } else {
+            fs::VolumeStats vs{};
+            if (!g_ctx.volume || !fs::get_volume_stats(g_ctx.volume, &vs) || !vs.mounted) {
+                out_line("Volume T: is not mounted.");
+            } else {
+                out("Filesystem:   ");
+                out_line(vs.hybrid_fat32_ntfs ? "TristFS 2.0 (FAT32+NTFS Hybrid)" : "TristFS v1");
+                out("Cluster Size: "); out_u64(vs.cluster_size); out_line(" B");
+                out("Clusters:     free="); out_u64(vs.free_clusters);
+                out(" / total="); out_u64(vs.total_clusters); out_line("");
+                out("MFT Records:  "); out_u64(vs.used_mft_records);
+                out(" / "); out_u64(vs.total_mft_records); out_line("");
+                out("WAL ($LogFile): seq="); out_u64(vs.journal_seq);
+                out(" replays="); out_u64(vs.journal_replays);
+                out("  Durable ACLs ($Secure)="); out_u64(vs.durable_acls);
+                out_line("");
+                out_line("Tip: TRISTFS disks | TRISTFS mkpart <disk> [mb|gpt] | FORMAT <disk> [part]");
+            }
+        }
+    } else if (str_eq_ci(cmd, "ps")) {
+        out("SYSCALL/SYSRET MSR: ");
+        out_line(arch::x86_64::syscall_msr_enabled() ? "ACTIVE (EFER.SCE + STAR/LSTAR)" : "INT 0x80 fallback");
+        const auto* pt = trist::process_table();
+        if (pt) {
+            out("Active/Zombie Ring 3 PCBs (slots="); out_u64(pt->active_count()); out_line("):");
+            for (size_t i = 0; i < proc::kMaxProcesses; ++i) {
+                const auto* p = pt->entry(i);
+                if (!p || p->state == proc::State::Unused) continue;
+                out("  PID="); out_u64(p->pid);
+                out("  prio="); out_u64(p->priority);
+                out("  ticks="); out_u64(p->total_cpu_ticks);
+                out("  fault="); out_u64(p->last_fault_vec);
+                out("  CR3=0x"); out_hex(p->addr_space.cr3_phys);
+                out("  "); out_line(p->name);
+            }
+        }
+    } else if (str_eq_ci(cmd, "schedtest")) {
+        if (!g_ctx.volume || !g_ctx.volume->mounted) {
+            out_line("Volume T: unavailable.");
+        } else {
+            uint32_t pid1 = 0, pid2 = 0;
+            const auto st1 = texe::spawn_in_ring3(g_ctx.volume, "/Programs/agecheck.texe", trist::process_table(), 1, 2, &pid1);
+            const auto st2 = texe::spawn_in_ring3(g_ctx.volume, "/Programs/sysprobe.texe", trist::process_table(), 1, 2, &pid2);
+            out("Spawned Ring 3 tasks: pid1="); out_u64(pid1);
+            out(" ("); out(texe::status_to_string(st1)); out(") pid2="); out_u64(pid2);
+            out(" ("); out(texe::status_to_string(st2)); out_line(")");
+            const int32_t rc = arch::x86_64::run_scheduled_ring3_round();
+            out("Preemptive scheduler round completed, exit="); out_u64(static_cast<uint64_t>(rc)); out_line("");
         }
     } else if (str_eq_ci(cmd, "ppp")) {
         static telephony::State s_ppp{};
@@ -1371,8 +1528,11 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         drivers::intel_uhd::show_status();
         drivers::xhci::show_ports();
         drivers::hda::show_status();
+        drivers::mic::show_status();
+        drivers::camera::show_status();
         drivers::rtl8822be::show_status();
         drivers::intel_wifi::show_status();
+        drivers::bluetooth::show_status();
         drivers::power::show_status();
     } else if (str_eq_ci(cmd, "battery")) {
         drivers::power::refresh();
@@ -1494,8 +1654,65 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
                     ntfs::unmount(&nvol);
                 }
             }
+        } else if (argc >= 3 && str_eq_ci(argv[1], "free")) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx >= n_parts) out_line("Invalid NTFS volume index.");
+            else {
+                static ntfs::Volume nvol;
+                if (ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    uint64_t fc = 0;
+                    if (ntfs::count_free_clusters(&nvol, &fc)) {
+                        out("NTFS free clusters="); out_u64(fc);
+                        out(" ("); out_u64((fc * nvol.info.cluster_size) / (1024ULL * 1024ULL)); out_line(" MiB)");
+                    } else out_line("Failed reading $Bitmap.");
+                    ntfs::unmount(&nvol);
+                }
+            }
+        } else if (argc >= 4 && str_eq_ci(argv[1], "stat")) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx < n_parts) {
+                static ntfs::Volume nvol;
+                if (ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    ntfs::StatInfo st{};
+                    if (ntfs::stat_file(&nvol, argv[3], &st)) {
+                        out("MFT=#"); out_u64(st.mft_record);
+                        out(" size="); out_u64(st.file_size);
+                        out(" resident="); out_line(st.is_resident ? "YES" : "NO");
+                    } else out_line("File not found.");
+                    ntfs::unmount(&nvol);
+                }
+            }
+        } else if (argc >= 4 && str_eq_ci(argv[1], "touch")) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx < n_parts) {
+                static ntfs::Volume nvol;
+                if (ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    out_line(ntfs::create_file(&nvol, argv[3], false) ? "NTFS MFT file created." : "Create failed.");
+                    ntfs::unmount(&nvol);
+                }
+            }
+        } else if (argc >= 5 && str_eq_ci(argv[1], "write")) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx < n_parts) {
+                static ntfs::Volume nvol;
+                if (ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    out_line(ntfs::write_file(&nvol, argv[3], 0, argv[4], str_len(argv[4]))
+                                 ? "NTFS write OK."
+                                 : "NTFS write failed.");
+                    ntfs::unmount(&nvol);
+                }
+            }
+        } else if (argc >= 4 && str_eq_ci(argv[1], "rm")) {
+            const size_t idx = parse_u32_simple(argv[2], 999);
+            if (idx < n_parts) {
+                static ntfs::Volume nvol;
+                if (ntfs::mount(&nvol, parts[idx].device, parts[idx].offset_bytes)) {
+                    out_line(ntfs::delete_file(&nvol, argv[3]) ? "NTFS file deleted." : "NTFS delete failed.");
+                    ntfs::unmount(&nvol);
+                }
+            }
         } else {
-            out_line("Usage: NTFS [scan | ls <vol> [path] | cat <vol> <path> | copy <vol> <src> <dst>]");
+            out_line("Usage: NTFS [scan | free <v> | ls <v> [p] | stat <v> <p> | cat <v> <p> | copy <v> <s> <d> | touch <v> <p> | write <v> <p> <txt> | rm <v> <p>]");
         }
     } else if (str_eq_ci(cmd, "paint")) {
         try_invoke_app("paint.texe", 0, nullptr);

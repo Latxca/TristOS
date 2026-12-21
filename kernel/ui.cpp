@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "ui.hpp"
+#include "api.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "audio.hpp"
 #include "certs.hpp"
@@ -10,8 +11,12 @@
 #include "cmdhost.hpp"
 #include "cursor.hpp"
 #include "devices.hpp"
+#include "drivers/bluetooth.hpp"
+#include "drivers/camera.hpp"
 #include "drivers/fb_console.hpp"
+#include "drivers/intel_uhd.hpp"
 #include "drivers/keyboard.hpp"
+#include "drivers/mic.hpp"
 #include "drivers/mouse.hpp"
 #include "drivers/power.hpp"
 #include "drivers/rtl8822be.hpp"
@@ -33,7 +38,10 @@
 #include "settings.hpp"
 #include "shell.hpp"
 #include "storage.hpp"
+#include "store_ota.hpp"
 #include "ui_assets.hpp"
+#include "users.hpp"
+#include "version.hpp"
 #include "users.hpp"
 #include "version.hpp"
 
@@ -132,6 +140,7 @@ const uint32_t* icon_for_app(AppKind kind) {
         case AppKind::Calculator:   return ui_assets::k_icon_app;
         case AppKind::SystemUi:     return ui_assets::k_icon_paint;
         case AppKind::DiskManager:  return ui_assets::k_icon_drive;
+        case AppKind::Settings:     return ui_assets::k_icon_settings;
         default:                    return ui_assets::k_icon_app;
     }
 }
@@ -266,6 +275,7 @@ const char* default_title_for(AppKind kind) {
         case AppKind::Calculator:   return "calculator.texe";
         case AppKind::SystemUi:     return "systemui.texe - Theme & UI";
         case AppKind::DiskManager:  return "diskmgmt.texe - Partitions";
+        case AppKind::Settings:     return "settings.texe - System Settings";
         default:                    return "TristOS App";
     }
 }
@@ -283,6 +293,7 @@ const char* short_tab_for(AppKind kind) {
         case AppKind::Calculator:   return "Calc";
         case AppKind::SystemUi:     return "SysUI";
         case AppKind::DiskManager:  return "DiskMgmt";
+        case AppKind::Settings:     return "Settings";
         default:                    return "App";
     }
 }
@@ -682,23 +693,24 @@ void render_diskmgmt_window(Window& win, uint8_t body_attr) {
     draw_text(cx + 13, cy, dev ? dev->info().name : "?", body_attr, 16);
     draw_text(cx + 30, cy, "Size(MiB):", body_attr);
     draw_u64(cx + 40, cy, dev ? (dev->info().total_bytes() / (1024 * 1024)) : 0, body_attr);
-    draw_text(cx, cy + 1, "Up/Dn:Part  N:New  D:Del  A:Active  F:Fmt  L:DiskPart", static_cast<uint8_t>((body_attr & 0xF0) | 0x01), cw);
+    draw_text(cx, cy + 1, "Up/Dn:Part  N:NewMBR  G:NewGPT  D:Del  A:Active  F:FmtTristFS", static_cast<uint8_t>((body_attr & 0xF0) | 0x01), cw);
 
     if (!dev) return;
     partitions::MbrSector mbr{};
     const auto st = partitions::read_mbr(dev, &mbr);
     if (st == partitions::Status::NoMbr) {
-        draw_text(cx, cy + 3, "Unpartitioned / Raw disk (no MBR). Press [N] to init & create.", body_attr, cw);
+        draw_text(cx, cy + 3, "Unpartitioned / Raw disk. [N] New MBR+Part  [G] GPT+TristFS  [F] Raw Fmt", body_attr, cw);
     } else if (st == partitions::Status::Ok && partitions::is_gpt_protective_mbr(mbr)) {
         partitions::GptPartitionInfo gpt[8]{};
         size_t gcnt = 0;
         (void)partitions::read_gpt_partitions(dev, gpt, 8, &gcnt);
-        draw_text(cx, cy + 3, "GPT Disk (Read-Only View):", body_attr);
+        draw_text(cx, cy + 3, "GPT Partition Table ([F] Format Selected as TristFS):", body_attr);
         for (size_t i = 0; i < gcnt && i < 8; ++i) {
-            draw_u64(cx, cy + 4 + static_cast<int>(i), gpt[i].index, body_attr);
-            draw_text(cx + 3, cy + 4 + static_cast<int>(i), gpt[i].name, body_attr, 20);
-            draw_u64(cx + 24, cy + 4 + static_cast<int>(i), (gpt[i].sector_count() * 512ULL) / (1024 * 1024), body_attr);
-            draw_text(cx + 31, cy + 4 + static_cast<int>(i), "MiB", body_attr);
+            const uint8_t attr = (static_cast<int>(i) == win.selected) ? 0x1F : body_attr;
+            draw_u64(cx, cy + 4 + static_cast<int>(i), gpt[i].index, attr);
+            draw_text(cx + 3, cy + 4 + static_cast<int>(i), gpt[i].name, attr, 20);
+            draw_u64(cx + 24, cy + 4 + static_cast<int>(i), (gpt[i].sector_count() * 512ULL) / (1024 * 1024), attr);
+            draw_text(cx + 31, cy + 4 + static_cast<int>(i), "MiB", attr);
         }
     } else if (st == partitions::Status::Ok) {
         for (int s = 0; s < 4; ++s) {
@@ -724,6 +736,164 @@ void render_diskmgmt_window(Window& win, uint8_t body_attr) {
     }
 }
 
+void render_settings_window(Window& win, uint8_t body_attr) {
+    const int cx = win.x + 2;
+    const int cy = win.y + 1;
+    const int cw = win.w - 4;
+    if (win.selected < 0 || win.selected > 6) win.selected = 0;
+
+    static constexpr const char* kCats[7] = {
+        "Wallpaper", "Display", "Privacy", "Security", "Account", "Updates", "About PC"
+    };
+    static const uint32_t* kCatIcons[7] = {
+        ui_assets::k_icon_wallpaper, ui_assets::k_icon_display, ui_assets::k_icon_privacy,
+        ui_assets::k_icon_shield, ui_assets::k_icon_user, ui_assets::k_icon_store,
+        ui_assets::k_icon_about
+    };
+
+    draw_text(cx, cy, "Settings (Up/Dn:Tab  Keys/Click:Change)", static_cast<uint8_t>((body_attr & 0xF0) | 0x01), cw);
+    for (int c = 0; c < 7; ++c) {
+        const bool sel = (c == win.selected);
+        const uint8_t attr = sel ? 0x1F : body_attr;
+        fill_rect(cx, cy + 2 + c * 2, 14, 1, ' ', attr);
+        if (g_gfx_compositing && g_gfx_win != nullptr) {
+            const int px = g_gfx_win->px_x + 12;
+            const int py = g_gfx_win->px_y + kTitleBarH + 4 + (3 + c * 2) * g_gfx_cell_h + 4;
+            drivers::fb_console::blit_argb_px(px, py, 16, 16, kCatIcons[c]);
+            draw_text(cx + 2, cy + 2 + c * 2, kCats[c], attr, 12);
+        } else {
+            draw_text(cx, cy + 2 + c * 2, kCats[c], attr, 14);
+        }
+    }
+
+    const int rx = cx + 16;
+    const int rw = cw - 16;
+    auto* sec = trist::security_state();
+    auto& cfg = get_settings();
+
+    switch (win.selected) {
+        case 0: {
+            const services::WallpaperStyle cur_wp = sec ? sec->wallpaper : services::WallpaperStyle::HorizonGradient;
+            const services::DesktopTheme cur_th = sec ? sec->theme : services::DesktopTheme::ClassicTeal;
+            draw_text(rx, cy + 2, "Wallpaper: ", body_attr);
+            draw_text(rx + 11, cy + 2, services::wallpaper_name(cur_wp), 0x1F, rw - 11);
+            for (int w = 0; w < 6; ++w) {
+                const auto ws = static_cast<services::WallpaperStyle>(w);
+                const bool act = (ws == cur_wp);
+                if (g_gfx_compositing && g_gfx_win != nullptr) {
+                    const int col = w % 2;
+                    const int row = w / 2;
+                    const int tx = g_gfx_win->px_x + 17 * g_gfx_cell_w + col * 185;
+                    const int ty = g_gfx_win->px_y + kTitleBarH + 74 + row * 72;
+                    drivers::fb_console::fill_rect_px(tx - 3, ty - 3, 174, 58, act ? 0x1D6AC4u : 0x3A4A5Cu);
+                    drivers::fb_console::draw_rect_outline_px(tx - 3, ty - 3, 174, 58, act ? 0xFFE066u : 0x708498u);
+                    drivers::fb_console::blit_argb_px(tx + 2, ty + 2, 48, 28, ui_assets::k_wp_thumbs[w]);
+                    drivers::fb_console::draw_text_px(tx + 56, ty + 6, services::wallpaper_name(ws), 0xFFFFFFu, 0, true);
+                    char kb[8] = {'[', static_cast<char>('1' + w), ']', '\0'};
+                    drivers::fb_console::draw_text_px(tx + 56, ty + 24, act ? "ACTIVE" : kb, act ? 0x80FFB0u : 0xC8DCEEu, 0, true);
+                } else {
+                    char tag[4] = {static_cast<char>('1' + w), ')', '\0'};
+                    draw_text(rx, cy + 4 + w, tag, act ? 0x1F : body_attr);
+                    draw_text(rx + 3, cy + 4 + w, services::wallpaper_name(ws), act ? 0x1F : body_attr, rw - 4);
+                }
+            }
+            draw_text(rx, cy + 12, "[T] Theme: ", body_attr);
+            draw_text(rx + 11, cy + 12, services::theme_name(cur_th), body_attr, rw - 11);
+            draw_text(rx, cy + 14, "Press 1-6 or click a wallpaper!", body_attr, rw);
+            break;
+        }
+        case 1: {
+            draw_text(rx, cy + 2, "Display, Clock & Section 508", body_attr, rw);
+            draw_text(rx, cy + 4, "[H] Sec 508 High Contrast:", body_attr);
+            draw_text(rx + 27, cy + 4, cfg.section508_high_contrast ? "[ON]" : "[OFF]", cfg.section508_high_contrast ? 0x2F : body_attr);
+            draw_text(rx, cy + 6, "[+/-] Backlight (%): ", body_attr);
+            draw_u64(rx + 22, cy + 6, drivers::intel_uhd::state().brightness_pct, body_attr);
+            draw_text(rx, cy + 8, "[C] Auto Clock Sync: ", body_attr);
+            draw_text(rx + 22, cy + 8, cfg.auto_sync_clock ? "[ON]" : "[OFF]", body_attr);
+            draw_text(rx, cy + 10, "[G] GPU: ", body_attr);
+            draw_text(rx + 9, cy + 10, drivers::intel_uhd::state().model_name, body_attr, rw - 9);
+            break;
+        }
+        case 2: {
+            draw_text(rx, cy + 2, "Hardware Privacy & Radio Switches", body_attr, rw);
+            if (g_gfx_compositing && g_gfx_win != nullptr) {
+                const int px = g_gfx_win->px_x + 17 * g_gfx_cell_w;
+                drivers::fb_console::blit_argb_px(px, g_gfx_win->px_y + kTitleBarH + 92, 16, 16, ui_assets::k_icon_camera);
+                drivers::fb_console::blit_argb_px(px, g_gfx_win->px_y + kTitleBarH + 140, 16, 16, ui_assets::k_icon_mic);
+                drivers::fb_console::blit_argb_px(px, g_gfx_win->px_y + kTitleBarH + 188, 16, 16, ui_assets::k_icon_bluetooth);
+            }
+            draw_text(rx + 3, cy + 4, "[1] Camera Cutoff: ", body_attr);
+            draw_text(rx + 22, cy + 4, drivers::camera::status().privacy_cutoff ? "[BLOCKED]" : "[OPEN]", body_attr);
+            draw_text(rx + 3, cy + 6, "[2] Mic Cutoff:    ", body_attr);
+            draw_text(rx + 22, cy + 6, drivers::mic::status().muted ? "[MUTED]" : "[LIVE]", body_attr);
+            draw_text(rx + 3, cy + 8, "[3] Bluetooth HCI: ", body_attr);
+            draw_text(rx + 22, cy + 8, drivers::bluetooth::status().radio_on ? "[ON]" : "[OFF]", body_attr);
+            break;
+        }
+        case 3: {
+            draw_text(rx, cy + 2, "Security Vault & Network Safety", body_attr, rw);
+            draw_text(rx, cy + 4, "[1] Defender Real-Time:", body_attr);
+            draw_text(rx + 24, cy + 4, cfg.defender_realtime ? "[ON]" : "[OFF]", body_attr);
+            draw_text(rx, cy + 6, "[2] Firewall Filter:   ", body_attr);
+            draw_text(rx + 24, cy + 6, cfg.firewall_enabled ? "[ON]" : "[OFF]", body_attr);
+            draw_text(rx, cy + 8, "[3] Anti-DDoS/Worm:    ", body_attr);
+            draw_text(rx + 24, cy + 8, net::safety_status().tripped ? "[TRIPPED]" : (net::safety_status().enabled ? "[ARMED]" : "[OFF]"), body_attr);
+            draw_text(rx, cy + 10, "[4] Strict SecureBoot: ", body_attr);
+            draw_text(rx + 24, cy + 10, cfg.secure_boot_strict ? "[ON]" : "[OFF]", body_attr);
+            draw_text(rx, cy + 12, "[B] Purge FS Keys->BFU  [R] Reconnect NIC", body_attr, rw);
+            break;
+        }
+        case 4: {
+            api::UserAgeInfo ai{};
+            (void)api::get_user_age_info(ai);
+            draw_text(rx, cy + 2, "Signed-In Account & Federal Compliance", body_attr, rw);
+            draw_text(rx, cy + 4, "User:    ", body_attr);
+            draw_text(rx + 9, cy + 4, ai.username[0] ? ai.username : "(none)", body_attr, rw - 9);
+            draw_text(rx, cy + 6, "Region:  ", body_attr);
+            draw_text(rx + 9, cy + 6, ai.country, body_attr, 16);
+            draw_text(rx + 26, cy + 6, ai.state_region, body_attr, rw - 26);
+            draw_text(rx, cy + 8, "Age API: ", body_attr);
+            if (ai.age_provided) {
+                draw_u64(rx + 9, cy + 8, ai.age, body_attr);
+                draw_text(rx + 13, cy + 8, users::age_bracket_name(ai.age_bracket), body_attr, rw - 13);
+            } else {
+                draw_text(rx + 9, cy + 8, "Not specified", body_attr);
+            }
+            draw_text(rx, cy + 10, "[E] Edit Country / State / Age", 0x1F, rw);
+            break;
+        }
+        case 5: {
+            draw_text(rx, cy + 2, "Trist Store & Over-the-Air Updates", body_attr, rw);
+            draw_text(rx, cy + 4, "OS:  ", body_attr);
+            draw_text(rx + 5, cy + 4, version::kFullVersionString, body_attr, rw - 5);
+            draw_text(rx, cy + 6, "OTA: ", body_attr);
+            draw_text(rx + 5, cy + 6, store_ota::ota_server_url(), body_attr, rw - 5);
+            draw_text(rx, cy + 8, "Chan:", body_attr);
+            draw_text(rx + 5, cy + 8, store_ota::ota_channel(), body_attr, rw - 5);
+            draw_text(rx, cy + 10, "[O] Check OTA Now  [S] Open Store CLI", 0x1F, rw);
+            break;
+        }
+        case 6: {
+            if (g_gfx_compositing && g_gfx_win != nullptr) {
+                drivers::fb_console::blit_argb_px(g_gfx_win->px_x + 17 * g_gfx_cell_w, g_gfx_win->px_y + kTitleBarH + 36, 32, 32, ui_assets::k_system_logo_32);
+            }
+            const auto* si = trist::system_info();
+            draw_text(rx + 4, cy + 2, version::kFullVersionString, body_attr, rw - 4);
+            draw_text(rx + 4, cy + 3, version::kCopyright, body_attr, rw - 4);
+            if (si) {
+                draw_text(rx, cy + 5, "CPU:   ", body_attr);
+                draw_text(rx + 7, cy + 5, si->cpu_brand, body_attr, rw - 7);
+                draw_text(rx, cy + 7, "Board: ", body_attr);
+                draw_text(rx + 7, cy + 7, si->system_product[0] ? si->system_product : si->motherboard_model, body_attr, rw - 7);
+                draw_text(rx, cy + 9, "RAM:   ", body_attr);
+                draw_u64(rx + 7, cy + 9, si->ram_bytes / (1024ULL * 1024ULL), body_attr);
+                draw_text(rx + 14, cy + 9, "MiB  |  TristFS 2.0 (FAT32+NTFS)", body_attr, rw - 14);
+            }
+            break;
+        }
+    }
+}
+
 void render_window_contents(Window& win, uint8_t body_attr) {
     switch (win.kind) {
         case AppKind::FileExplorer: render_explorer_window(win, body_attr); break;
@@ -737,6 +907,7 @@ void render_window_contents(Window& win, uint8_t body_attr) {
         case AppKind::Calculator:   render_calculator_window(win, body_attr); break;
         case AppKind::SystemUi:     render_systemui_window(win, body_attr); break;
         case AppKind::DiskManager:  render_diskmgmt_window(win, body_attr); break;
+        case AppKind::Settings:     render_settings_window(win, body_attr); break;
     }
 }
 
@@ -914,12 +1085,66 @@ void render_desktop_gfx() {
 
     drivers::fb_console::begin_frame();
 
-    // 1. Desktop Wallpaper (two-tone gradient bands + crisp header pill)
+    // 1. Desktop Wallpaper (selectable from Settings -> Personalization)
     const int desktop_h = H - kTaskbarH;
     const int half_h = desktop_h / 2;
-    drivers::fb_console::fill_rect_px(0, 0, W, half_h, bg_top);
-    drivers::fb_console::fill_rect_px(0, half_h, W, desktop_h - half_h, bg_bot);
-    drivers::fb_console::fill_rect_px(0, half_h - 1, W, 2, 0x1E6C80u);
+    const services::WallpaperStyle wp = sec ? sec->wallpaper : services::WallpaperStyle::HorizonGradient;
+
+    switch (wp) {
+        case services::WallpaperStyle::BlissHills: {
+            drivers::fb_console::fill_rect_px(0, 0, W, half_h, 0x1B7CD8u);
+            drivers::fb_console::fill_rect_px(0, half_h - 40, W, 160, 0x0E9F6Eu);
+            drivers::fb_console::fill_rect_px(0, half_h + 110, W, desktop_h - (half_h + 110), 0xE86E0Au);
+            drivers::fb_console::fill_rect_px(W / 2 - 48, half_h - 90, 96, 48, 0x1CC6FFu);
+            break;
+        }
+        case services::WallpaperStyle::BlueprintGrid: {
+            drivers::fb_console::fill_rect_px(0, 0, W, desktop_h, 0x0E2C4Du);
+            for (int gx = 0; gx < W; gx += 48) {
+                drivers::fb_console::fill_rect_px(gx, 0, 1, desktop_h, 0x1E5588u);
+            }
+            for (int gy = 0; gy < desktop_h; gy += 48) {
+                drivers::fb_console::fill_rect_px(0, gy, W, 1, 0x1E5588u);
+            }
+            break;
+        }
+        case services::WallpaperStyle::AuroraWaves: {
+            drivers::fb_console::fill_rect_px(0, 0, W, desktop_h, 0x0B142Bu);
+            drivers::fb_console::fill_rect_px(0, desktop_h / 4, W, 72, 0x145E6Eu);
+            drivers::fb_console::fill_rect_px(0, desktop_h / 4 + 24, W, 28, 0x1FC79Au);
+            drivers::fb_console::fill_rect_px(0, desktop_h / 2, W, 64, 0x4535A8u);
+            drivers::fb_console::fill_rect_px(0, desktop_h / 2 + 18, W, 20, 0x6B4FE8u);
+            break;
+        }
+        case services::WallpaperStyle::GeometricMosaic: {
+            static constexpr uint32_t kTilePal[4] = {0x184E77u, 0x1E6091u, 0x168AADu, 0x0B2F4Au};
+            for (int ty = 0; ty < desktop_h; ty += 64) {
+                for (int tx = 0; tx < W; tx += 64) {
+                    const uint32_t c = kTilePal[((tx / 64) + (ty / 64)) & 3];
+                    const int rh = (ty + 64 <= desktop_h) ? 64 : (desktop_h - ty);
+                    const int rw = (tx + 64 <= W) ? 64 : (W - tx);
+                    drivers::fb_console::fill_rect_px(tx, ty, rw, rh, c);
+                }
+            }
+            break;
+        }
+        case services::WallpaperStyle::StarfieldNight: {
+            drivers::fb_console::fill_rect_px(0, 0, W, desktop_h, 0x0A0E1Cu);
+            for (int s = 0; s < 70; ++s) {
+                const int sx = ((s * 7919 + 131) % (W - 8)) + 4;
+                const int sy = ((s * 6271 + 73) % (desktop_h - 8)) + 4;
+                const int sz = (s % 5 == 0) ? 3 : 2;
+                drivers::fb_console::fill_rect_px(sx, sy, sz, sz, (s % 3 == 0) ? 0xFFF2B2u : 0xD8ECFFu);
+            }
+            break;
+        }
+        default: {
+            drivers::fb_console::fill_rect_px(0, 0, W, half_h, bg_top);
+            drivers::fb_console::fill_rect_px(0, half_h, W, desktop_h - half_h, bg_bot);
+            drivers::fb_console::fill_rect_px(0, half_h - 1, W, 2, 0x1E6C80u);
+            break;
+        }
+    }
 
     drivers::fb_console::blit_argb_px(W - 288, 10, 32, 32, ui_assets::k_system_logo_32);
     drivers::fb_console::draw_text_px(
@@ -1382,7 +1607,7 @@ void handle_window_key(Window& win, char ch) {
             else if (ch == '\n' || ch == '\r') {
                 switch (win.selected) {
                     case 0: open_app_window(AppKind::FileExplorer); break;
-                    case 1: run_external_texe_from_gui("settings.texe"); break;
+                    case 1: open_app_window(AppKind::Settings); break;
                     case 2: open_app_window(AppKind::TaskManager); break;
                     case 3: open_app_window(AppKind::Defender); break;
                     case 4: open_app_window(AppKind::EventViewer); break;
@@ -1499,14 +1724,104 @@ void handle_window_key(Window& win, char ch) {
                     if (partitions::set_active_partition(dev, slot) == partitions::Status::Ok) {
                         services::push_notification("diskmgmt", "Partition marked Active");
                     }
+                } else if (ch == 'g' || ch == 'G') {
+                    if (partitions::create_gpt_tristfs_drive(dev, 64) == partitions::Status::Ok) {
+                        services::push_notification("diskmgmt", "Created GPT + TristFS 2.0");
+                    }
                 } else if (ch == 'f') {
-                    if (partitions::format_mbr_partition_tristfs(dev, slot) == partitions::Status::Ok) {
+                    partitions::MbrSector cm{};
+                    const auto rst = partitions::read_mbr(dev, &cm);
+                    if (rst == partitions::Status::NoMbr) {
+                        if (partitions::create_partition_and_format_tristfs(dev, 0, 0, true, true) == partitions::Status::Ok) {
+                            services::push_notification("diskmgmt", "Formatted Drive as TristFS 2.0");
+                        }
+                    } else if (rst == partitions::Status::Ok && partitions::is_gpt_protective_mbr(cm)) {
+                        if (partitions::format_gpt_partition_tristfs(dev, static_cast<uint32_t>(win.selected + 1)) == partitions::Status::Ok) {
+                            services::push_notification("diskmgmt", "Formatted GPT Part as TristFS");
+                        }
+                    } else if (partitions::format_mbr_partition_tristfs(dev, slot) == partitions::Status::Ok) {
                         services::push_notification("diskmgmt", "Formatted partition as TristFS");
                     }
                 } else if (ch == 'l') {
                     leave_gui_for_prompt();
                     partitions::run_diskpart_cli();
                 }
+            }
+            break;
+        }
+        case AppKind::Settings: {
+            auto* sec = trist::security_state();
+            auto& cfg = get_settings();
+            if (ch == 0x11 || ch == 'w' || ch == 'k') { if (win.selected > 0) --win.selected; break; }
+            if (ch == 0x12 || ch == 's' || ch == 'j') { if (win.selected < 6) ++win.selected; break; }
+            switch (win.selected) {
+                case 0:
+                    if (ch >= '1' && ch <= '6' && sec) {
+                        services::set_wallpaper(sec, static_cast<services::WallpaperStyle>(ch - '1'));
+                    } else if ((ch == 't' || ch == 'T') && sec) {
+                        const uint8_t next_t = static_cast<uint8_t>((static_cast<uint8_t>(sec->theme) + 1) & 3);
+                        services::set_theme(sec, static_cast<services::DesktopTheme>(next_t));
+                    }
+                    break;
+                case 1:
+                    if (ch == 'h' || ch == 'H') {
+                        cfg.section508_high_contrast = !cfg.section508_high_contrast;
+                        cfg.vga_attr = cfg.section508_high_contrast ? 0x0F : 0x07;
+                    } else if (ch == '+' || ch == '=') {
+                        uint8_t b = drivers::intel_uhd::state().brightness_pct;
+                        (void)drivers::intel_uhd::set_brightness(b <= 90 ? b + 10 : 100);
+                    } else if (ch == '-' || ch == '_') {
+                        uint8_t b = drivers::intel_uhd::state().brightness_pct;
+                        (void)drivers::intel_uhd::set_brightness(b >= 20 ? b - 10 : 10);
+                    } else if (ch == 'c' || ch == 'C') {
+                        cfg.auto_sync_clock = !cfg.auto_sync_clock;
+                    }
+                    break;
+                case 2:
+                    if (ch == '1') drivers::camera::set_cutoff(!drivers::camera::status().privacy_cutoff);
+                    else if (ch == '2') drivers::mic::set_mute(!drivers::mic::status().muted);
+                    else if (ch == '3') (void)drivers::bluetooth::set_radio(!drivers::bluetooth::status().radio_on);
+                    break;
+                case 3:
+                    if (ch == '1') cfg.defender_realtime = !cfg.defender_realtime;
+                    else if (ch == '2') cfg.firewall_enabled = !cfg.firewall_enabled;
+                    else if (ch == '3') net::set_safety_enabled(!net::safety_status().enabled);
+                    else if (ch == '4') cfg.secure_boot_strict = !cfg.secure_boot_strict;
+                    else if (ch == 'b' || ch == 'B') { security::purge_keys_to_bfu(); services::push_notification("Security Vault", "Purged FMEK -> BFU"); }
+                    else if (ch == 'r' || ch == 'R') { (void)net::reconnect_after_safety(); }
+                    break;
+                case 4:
+                    if (ch == 'e' || ch == 'E') {
+                        users::User* au = users::active_user();
+                        if (au) {
+                            char nc[32]{}, ns[32]{}, na[16]{};
+                            prompt_line_modal("Country (e.g. US, UK):", nc, sizeof(nc));
+                            prompt_line_modal("State / Region:", ns, sizeof(ns));
+                            prompt_line_modal("Age (1-125, req for CA/UK):", na, sizeof(na));
+                            uint16_t av = 0; bool ha = false;
+                            if (na[0] >= '0' && na[0] <= '9') {
+                                uint32_t acc = 0;
+                                for (size_t k = 0; na[k] >= '0' && na[k] <= '9'; ++k) acc = acc * 10u + (na[k] - '0');
+                                if (acc >= 1 && acc <= 125) { av = static_cast<uint16_t>(acc); ha = true; }
+                            }
+                            if (users::set_user_region_and_age(au, nc, ns, av, ha)) {
+                                au->federal_compliance_ack = 1;
+                                if (trist::active_volume() && users::active_database()) {
+                                    (void)users::save_database(trist::active_volume(), users::active_database());
+                                }
+                                services::push_notification("Account Region", "Saved to users.db");
+                            } else {
+                                services::push_notification("Rejected", "California & UK require valid age");
+                            }
+                        }
+                    }
+                    break;
+                case 5:
+                    if (ch == 'o' || ch == 'O') { (void)store_ota::check_ota_updates(); }
+                    else if (ch == 's' || ch == 'S') { run_external_texe_from_gui("store.texe"); }
+                    break;
+                default:
+                    break;
             }
             break;
         }
@@ -1539,7 +1854,7 @@ void execute_start_menu_item(int idx) {
             case 9: open_app_window(AppKind::Backup); break;
             case 10: open_app_window(AppKind::Calendar); open_app_window(AppKind::Contacts); break;
             case 11: run_external_texe_from_gui("certmgr.texe"); break;
-            case 12: run_external_texe_from_gui("settings.texe"); break;
+            case 12: open_app_window(AppKind::Settings); break;
             case 13: run_external_texe_from_gui("setup.texe"); break;
         }
         return;
@@ -1724,6 +2039,34 @@ bool handle_mouse_desktop() {
                         }
                     }
                 }
+            } else if (win.kind == AppKind::Settings) {
+                const int left_lim = win.px_x + 16 * g_gfx_cell_w;
+                if (ms.x < left_lim) {
+                    const int row = (ms.y - (win.px_y + kTitleBarH + 4 + 2 * g_gfx_cell_h)) / (2 * g_gfx_cell_h);
+                    if (row >= 0 && row <= 6) win.selected = row;
+                } else if (win.selected == 0) {
+                    for (int w = 0; w < 6; ++w) {
+                        const int col = w % 2;
+                        const int row = w / 2;
+                        const int tx = win.px_x + 17 * g_gfx_cell_w + col * 185;
+                        const int ty = win.px_y + kTitleBarH + 74 + row * 72;
+                        if (point_in_rect(ms.x, ms.y, tx - 3, ty - 3, 174, 58)) {
+                            if (auto* sec = trist::security_state()) {
+                                services::set_wallpaper(sec, static_cast<services::WallpaperStyle>(w));
+                            }
+                            return true;
+                        }
+                    }
+                    if (ms.y >= win.px_y + kTitleBarH + 12 * g_gfx_cell_h) {
+                        handle_window_key(win, 't');
+                    }
+                } else {
+                    const int rrow = (ms.y - (win.px_y + kTitleBarH + 4 + 4 * g_gfx_cell_h)) / (2 * g_gfx_cell_h);
+                    if (win.selected == 2 && rrow >= 0 && rrow <= 2) handle_window_key(win, static_cast<char>('1' + rrow));
+                    else if (win.selected == 3 && rrow >= 0 && rrow <= 3) handle_window_key(win, static_cast<char>('1' + rrow));
+                    else if (win.selected == 4) handle_window_key(win, 'e');
+                    else if (win.selected == 5) handle_window_key(win, 'o');
+                }
             }
             return true;
         }
@@ -1740,7 +2083,7 @@ bool handle_mouse_desktop() {
         if (point_in_rect(ms.x, ms.y, ix, iy, iw, ih)) {
             switch (sc.key) {
                 case 'E': open_app_window(AppKind::FileExplorer); break;
-                case 'C': leave_gui_for_prompt(); shell::run(); break;
+                case 'C': leave_gui_for_prompt(); (void)cmdhost::run_cmdhost_app(nullptr); break;
                 case 'W': run_external_texe_from_gui("webbrowser.texe"); break;
                 case 'T': run_external_texe_from_gui("texteditor.texe"); break;
                 case 'A': run_external_texe_from_gui("paint.texe"); break;
@@ -1750,7 +2093,7 @@ bool handle_mouse_desktop() {
                 case 'P': open_app_window(AppKind::ControlPanel); break;
                 case 'G': open_app_window(AppKind::Defender); break;
                 case 'L': run_external_texe_from_gui("clockapp.texe"); break;
-                case 'S': run_external_texe_from_gui("settings.texe"); break;
+                case 'S': open_app_window(AppKind::Settings); break;
                 case 'I': run_external_texe_from_gui("setup.texe"); break;
             }
             return true;
@@ -1861,7 +2204,7 @@ void run_tristexplorer_shell() {
         } else if (ch == 'G') {
             open_app_window(AppKind::Defender);
         } else if (ch == 'S') {
-            run_external_texe_from_gui("settings.texe");
+            open_app_window(AppKind::Settings);
         } else if (ch == 'O') {
             run_external_texe_from_gui("store.texe");
         } else if (ch == 'M') {

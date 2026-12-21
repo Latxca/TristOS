@@ -19,7 +19,8 @@ enum class AppKind : uint8_t {
     Backup,
     Calculator,
     SystemUi,
-    DiskManager
+    DiskManager,
+    Settings
 };
 
 // Launches tristexplorer.texe as the unified Desktop Shell, Taskbar,

@@ -125,6 +125,22 @@ Status execute_in_ring3(trist::fs::Volume* vol,
                         uint32_t gid,
                         int32_t* out_exit_code);
 
+// Spawn a Ring 3 .texe task onto the preemptive scheduler queue without blocking immediately
+Status spawn_in_ring3(trist::fs::Volume* vol,
+                      const char* path,
+                      void* proc_table_ptr,
+                      uint32_t uid,
+                      uint32_t gid,
+                      uint32_t* out_pid);
+
+const char* status_to_string(Status status);
+Status execute_in_ring3(trist::fs::Volume* vol,
+                        const char* path,
+                        void* proc_table_ptr,
+                        uint32_t uid,
+                        uint32_t gid,
+                        int32_t* out_exit_code);
+
 const char* status_to_string(Status status);
 
 } // namespace trist::texe

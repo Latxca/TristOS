@@ -37,6 +37,15 @@ enum class DesktopTheme : uint8_t {
     EmeraldMatrix
 };
 
+enum class WallpaperStyle : uint8_t {
+    HorizonGradient = 0,
+    BlissHills,
+    BlueprintGrid,
+    AuroraWaves,
+    GeometricMosaic,
+    StarfieldNight
+};
+
 struct IndexStats {
     uint32_t files;
     uint32_t directories;
@@ -51,6 +60,7 @@ struct SecurityState {
     WifiProfile wifi[8];
     BluetoothDevice bluetooth[8];
     DesktopTheme theme;
+    WallpaperStyle wallpaper;
     uint32_t firewall_blocked_count;
 };
 
@@ -87,6 +97,8 @@ IndexStats index_stats();
 
 // wallpaperd
 void set_theme(SecurityState* state, DesktopTheme theme);
+void set_wallpaper(SecurityState* state, WallpaperStyle style);
+const char* wallpaper_name(WallpaperStyle style);
 uint8_t theme_desktop_attr(DesktopTheme theme);
 uint8_t theme_window_attr(DesktopTheme theme);
 uint8_t theme_title_active_attr(DesktopTheme theme);

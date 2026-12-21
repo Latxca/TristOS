@@ -35,6 +35,7 @@ void initialize(SecurityState* state) {
     state->firewall_enabled = true;
     state->updates_enabled = true;
     state->theme = DesktopTheme::ClassicTeal;
+    state->wallpaper = WallpaperStyle::HorizonGradient;
     state->firewall_blocked_count = 0;
     copy_text(state->language, "English", sizeof(state->language));
     for (uint32_t i = 0; i < 8; ++i) {
@@ -228,6 +229,24 @@ uint8_t theme_title_active_attr(DesktopTheme theme) {
         case DesktopTheme::EmeraldMatrix: return 0x20; // Black on Green
         default:                          return 0x1F;
     }
+}
+
+const char* wallpaper_name(WallpaperStyle style) {
+    switch (style) {
+        case WallpaperStyle::HorizonGradient: return "TristOS Horizon";
+        case WallpaperStyle::BlissHills:      return "TristOS Bliss Hills";
+        case WallpaperStyle::BlueprintGrid:   return "Blueprint Grid";
+        case WallpaperStyle::AuroraWaves:     return "Aurora Waves";
+        case WallpaperStyle::GeometricMosaic: return "Geometric Mosaic";
+        case WallpaperStyle::StarfieldNight:  return "Starfield Night";
+        default:                              return "TristOS Horizon";
+    }
+}
+
+void set_wallpaper(SecurityState* state, WallpaperStyle style) {
+    if (!state) return;
+    state->wallpaper = style;
+    log_event("wallpaperd", EventSeverity::Info, wallpaper_name(style));
 }
 
 const char* theme_name(DesktopTheme theme) {
