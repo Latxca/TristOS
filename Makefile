@@ -53,6 +53,7 @@ KERNEL_OBJECTS := \
 	$(BUILD)/installer.o \
 	$(BUILD)/invoker.o \
 	$(BUILD)/shell.o \
+	$(BUILD)/cmdhost.o \
 	$(BUILD)/version.o \
 	$(BUILD)/net.o \
 	$(BUILD)/ntfs.o \
@@ -94,6 +95,8 @@ KERNEL_OBJECTS := \
 	$(BUILD)/drivers/sdhci.o \
 	$(BUILD)/drivers/xhci.o \
 	$(BUILD)/drivers/intel_uhd.o \
+	$(BUILD)/drivers/intel_wifi.o \
+	$(BUILD)/drivers/platform_intel_dell.o \
 	$(BUILD)/drivers/rtl8822be.o \
 	$(BUILD)/drivers/hda.o \
 	$(BUILD)/drivers/power.o \
