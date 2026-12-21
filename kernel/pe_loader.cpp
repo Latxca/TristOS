@@ -131,6 +131,8 @@ enum WinStubId : size_t {
     kStubCreateFileA,
     kStubCloseHandle,
     kStubPuts,
+    kStubTristGetUserAge,
+    kStubTristGetCompliance,
     kStubDefaultZero,
     kStubCount
 };
@@ -219,7 +221,17 @@ void populate_win32_stub_page(uint8_t* page) {
         };
         copy_mem(page + kStubPuts * kStubStride, s, sizeof(s));
     }
-    // 9: Default no-op stub returning 0
+    // 9: TristGetUserAge(rcx=UserAgeInfo* out) -> sys_get_user_age (23)
+    {
+        static constexpr uint8_t s[] = {0x48, 0x89, 0xCF, 0xB8, 0x17, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xC3};
+        copy_mem(page + kStubTristGetUserAge * kStubStride, s, sizeof(s));
+    }
+    // 10: TristGetComplianceStatus(rcx=FederalComplianceStatus* out) -> sys_get_compliance_status (24)
+    {
+        static constexpr uint8_t s[] = {0x48, 0x89, 0xCF, 0xB8, 0x18, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xC3};
+        copy_mem(page + kStubTristGetCompliance * kStubStride, s, sizeof(s));
+    }
+    // 11: Default no-op stub returning 0
     {
         static constexpr uint8_t s[] = {0x31, 0xC0, 0xC3};
         copy_mem(page + kStubDefaultZero * kStubStride, s, sizeof(s));
@@ -237,6 +249,8 @@ uint64_t resolve_win32_stub_va(const char* func_name) {
     else if (eq_ci(func_name, "CreateFileA")) id = kStubCreateFileA;
     else if (eq_ci(func_name, "CloseHandle")) id = kStubCloseHandle;
     else if (eq_ci(func_name, "puts")) id = kStubPuts;
+    else if (eq_ci(func_name, "TristGetUserAge") || eq_ci(func_name, "GetUserAgeInfo") || eq_ci(func_name, "GetUserAgeBracket")) id = kStubTristGetUserAge;
+    else if (eq_ci(func_name, "TristGetComplianceStatus")) id = kStubTristGetCompliance;
     return kWin32StubVa + static_cast<uint64_t>(id) * kStubStride;
 }
 

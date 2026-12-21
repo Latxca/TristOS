@@ -372,7 +372,7 @@ void init_and_show(uint64_t boot_info_ptr) {
         fb_draw_spinner(g_spin_step);
     } else {
         vga_draw_splash_logo();
-        vga_draw_spinner(g_spin_step, "Starting TristOS 4.1...");
+        vga_draw_spinner(g_spin_step, "Starting TristOS 4.1.5...");
     }
 }
 

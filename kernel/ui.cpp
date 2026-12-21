@@ -7,6 +7,7 @@
 #include "audio.hpp"
 #include "certs.hpp"
 #include "clock.hpp"
+#include "cmdhost.hpp"
 #include "cursor.hpp"
 #include "devices.hpp"
 #include "drivers/fb_console.hpp"
@@ -110,7 +111,7 @@ constexpr DesktopShortcut kDesktopShortcuts[] = {
     {"Paint",       ui_assets::k_icon_paint,    'A', false},
     {"Music",       ui_assets::k_icon_music,    'U', false},
     {"Trist Store", ui_assets::k_icon_store,    'O', false},
-    {"Games 4.1",   ui_assets::k_icon_game,     'M', false},
+    {"Games 4.1.5", ui_assets::k_icon_game,     'M', false},
     {"Ctrl Panel",  ui_assets::k_icon_settings, 'P', false},
     {"Defender",    ui_assets::k_icon_shield,   'G', false},
     {"Clock/Timer", ui_assets::k_icon_clock,    'L', false},
@@ -744,7 +745,7 @@ void render_window_contents(Window& win, uint8_t body_attr) {
 const char* const* start_menu_items(int page) {
     static constexpr const char* kStartPage0[] = {
         "File Explorer (tristexplorer)",
-        "Command Prompt (tristcmd)",
+        "Command Prompt (tristcmd.texe)",
         "Web Browser (webbrowser)",
         "Text Editor (texteditor)",
         "Calculator (calculator)",
@@ -757,7 +758,7 @@ const char* const* start_menu_items(int page) {
         "Certificate Manager (certmgr)",
         "Settings (settings.texe)",
         "Install / Update TristOS",
-        "More Apps 4.1 -> (Page 2)",
+        "More Apps 4.1.5 -> (Page 2)",
         "Shut Down / Lock -> (Page 2)"
     };
     static constexpr const char* kStartPage1[] = {
@@ -923,7 +924,7 @@ void render_desktop_gfx() {
     drivers::fb_console::blit_argb_px(W - 288, 10, 32, 32, ui_assets::k_system_logo_32);
     drivers::fb_console::draw_text_px(
         W - 248, 18,
-        installer::running_in_lite_mode() ? "TristOS 4.1 LITE (1366x768)" : "TristOS 4.1 Desktop",
+        installer::running_in_lite_mode() ? "TristOS 4.1.5 LITE (1366x768)" : "TristOS 4.1.5 Desktop",
         0xCBE6F5u, bg_top, true);
 
     // 2. Desktop Shortcut Icons with real ARGB bitmaps
@@ -1015,7 +1016,7 @@ void render_desktop_gfx() {
         drivers::fb_console::blit_argb_px(sx + 8, sy + 7, 16, 16, ui_assets::k_icon_logo);
         drivers::fb_console::draw_text_px(
             sx + 30, sy + 6,
-            (g_start_page == 0) ? "TristOS 4.1 Start Menu" : "TristOS 4.1 Apps (Page 2)",
+            (g_start_page == 0) ? "TristOS 4.1.5 Start Menu" : "TristOS 4.1.5 Apps (Page 2)",
             0xFFFFFFu, 0, true);
 
         const char* const* items = start_menu_items(g_start_page);
@@ -1126,7 +1127,7 @@ void render_desktop() {
     fill_rect(0, 0, kScreenW, 24, ' ', desk_attr);
 
     // 2. Desktop icons on left side
-    draw_text(2, 1, installer::running_in_lite_mode() ? "TristOS 4.1 LITE" : "TristOS 4.1 Desktop", desk_attr);
+    draw_text(2, 1, installer::running_in_lite_mode() ? "TristOS 4.1.5 LITE" : "TristOS 4.1.5 Desktop", desk_attr);
     draw_text(2, 3,  "[E] My Computer", desk_attr);
     draw_text(2, 5,  "[C] TristCmd", desk_attr);
     draw_text(2, 7,  "[W] Browser", desk_attr);
@@ -1158,10 +1159,10 @@ void render_desktop() {
         draw_text(44, 21, services::notification_body(), 0x1F, 32);
     }
 
-    // 5. Start Menu popup if open (2 pages supporting all TristOS 4.1 apps)
+    // 5. Start Menu popup if open (2 pages supporting all TristOS 4.1.5 apps)
     if (g_start_menu_open) {
         const char* const* items = start_menu_items(g_start_page);
-        draw_box(0, 6, 33, 18, 0x70, (g_start_page == 0) ? " TristOS 4.1 Start " : " TristOS 4.1 Apps (Pg 2) ", 0x1F, false);
+        draw_box(0, 6, 33, 18, 0x70, (g_start_page == 0) ? " TristOS 4.1.5 Start " : " TristOS 4.1.5 Apps (Pg 2) ", 0x1F, false);
         for (int i = 0; i < 16; ++i) {
             const uint8_t attr = (i == g_start_sel) ? 0x1F : 0x70;
             fill_rect(1, 7 + i, 31, 1, ' ', attr);
@@ -1526,7 +1527,7 @@ void execute_start_menu_item(int idx) {
             case 0: open_app_window(AppKind::FileExplorer); break;
             case 1:
                 leave_gui_for_prompt();
-                shell::run();
+                (void)cmdhost::run_cmdhost_app(nullptr);
                 break;
             case 2: run_external_texe_from_gui("webbrowser.texe"); break;
             case 3: run_external_texe_from_gui("texteditor.texe"); break;
@@ -1838,7 +1839,7 @@ void run_tristexplorer_shell() {
             return;
         } else if (ch == 'c' || ch == 'C') {
             leave_gui_for_prompt();
-            shell::run();
+            (void)cmdhost::run_cmdhost_app(nullptr);
         } else if (ch == 'e' || ch == 'E') {
             open_app_window(AppKind::FileExplorer);
         } else if (ch == 'W') {

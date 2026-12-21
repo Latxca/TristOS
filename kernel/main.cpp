@@ -11,6 +11,7 @@
 #include "boot_logo.hpp"
 #include "certs.hpp"
 #include "clock.hpp"
+#include "cmdhost.hpp"
 #include "crypto.hpp"
 #include "devices.hpp"
 #include "drivers.hpp"
@@ -357,6 +358,7 @@ void lock_screen() {
                 crypto::secure_zero(pw, sizeof(pw));
                 security::set_screen_locked(false);
                 g_active_user = found;
+                users::set_active_user(g_active_user);
                 console_write("Unlocked (AFU) - Welcome back, ");
                 console_write_line(g_active_user->display_name);
                 return;
@@ -421,7 +423,7 @@ void explorer() {
 }
 
 void command_prompt() {
-    shell::run();
+    (void)cmdhost::run_cmdhost_app(nullptr);
 }
 
 static int32_t app_calculator(const invoker::InvokeArgs*) { media::calculator(); return 0; }
@@ -541,6 +543,15 @@ static void setup_application_ui() {
     invoker::register_texe("store.texe", app_store);
     invoker::register_texe("otaupdate.texe", app_ota);
     invoker::register_texe("notepad.exe", app_editor);
+    invoker::register_texe("cmdhost.texe", cmdhost::run_cmdhost_app);
+    invoker::register_texe("tristcmd.texe", cmdhost::run_tristcmd_app);
+    // Replace legacy/other shells with tristcmd.texe upheld by cmdhost.texe
+    invoker::register_texe("cmd.exe", cmdhost::run_cmdhost_app);
+    invoker::register_texe("powershell.exe", cmdhost::run_cmdhost_app);
+    invoker::register_texe("pwsh.exe", cmdhost::run_cmdhost_app);
+    invoker::register_texe("conhost.exe", cmdhost::run_cmdhost_app);
+    invoker::register_texe("bash", cmdhost::run_cmdhost_app);
+    invoker::register_texe("sh", cmdhost::run_cmdhost_app);
 
     shell::CommandContext context{};
     context.volume = &g_volume;
@@ -624,7 +635,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     const bool nic_ok = net::probe_and_init_nic();
 
     // 6. Subsystem initialization & laptop compatibility profile
-    bootlogo::advance_spinner("Starting TristOS 4.1 services...");
+    bootlogo::advance_spinner("Starting TristOS 4.1.5 services...");
     hardware::detect(&g_system_info, boot_info_ptr);
     drivers::hp_stream::probe();
     drivers::platform_intel_dell::probe();
@@ -688,6 +699,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     // 7. Lite Mode (Live USB/DVD Installer & Updater) vs Installed Internal Drive Boot
     const bool lite_mode = installer::is_lite_mode_boot();
     users::initialize(&g_user_db);
+    users::set_active_database(&g_user_db);
 
     if (lite_mode) {
         (void)installer::run_lite_mode_wizard();
@@ -710,6 +722,11 @@ extern "C" void _start(uint64_t boot_info_ptr) {
         users::create(&g_user_db, "liveuser", "Lite Mode User", true);
         g_active_user = users::find(&g_user_db, "liveuser");
         users::set_password(g_active_user, "tristos");
+        if (g_active_user != nullptr) {
+            g_active_user->federal_compliance_ack = 1;
+            (void)users::set_user_region_and_age(g_active_user, "United States", "Unspecified", 0, false);
+        }
+        users::set_active_user(g_active_user);
         g_user_db.oobe_complete = 1;
         security::init_bfu(&g_volume);
         (void)security::provision_keybag(&g_volume, "tristos");
@@ -772,6 +789,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
             for (uint32_t i = 1; i < users::kMaxUsers; ++i) {
                 if (g_user_db.accounts[i].enabled && !g_user_db.accounts[i].hidden) {
                     g_active_user = &g_user_db.accounts[i];
+                    users::set_active_user(g_active_user);
                     break;
                 }
             }
@@ -779,6 +797,7 @@ extern "C" void _start(uint64_t boot_info_ptr) {
             for (uint32_t i = 1; i < users::kMaxUsers; ++i) {
                 if (g_user_db.accounts[i].enabled && !g_user_db.accounts[i].hidden) {
                     g_active_user = &g_user_db.accounts[i];
+                    users::set_active_user(g_active_user);
                     break;
                 }
             }
@@ -833,15 +852,16 @@ extern "C" void _start(uint64_t boot_info_ptr) {
     }
 
     setup_application_ui();
+    cmdhost::init();
     store_ota::init();
     if (security::is_afu()) {
         services::log_event("tristexplorer", services::EventSeverity::Info, "Launching Desktop Shell & Window Manager (AFU)");
         ui::run_tristexplorer_shell();
-        console_write_line("Returned to tristcmd. Type DESKTOP or EXPLORER to reopen UI, or HELP for commands.");
+        console_write_line("Returned to tristcmd.texe (upheld by cmdhost.texe). Type DESKTOP or EXPLORER to reopen UI, or HELP for commands.");
     } else {
         console_write_line("Restricted BFU shell active (FS keys purged). Run UNLOCK or SECURITY unlock to enter AFU.");
     }
-    shell::run();
+    (void)cmdhost::run_cmdhost_app(nullptr);
 
     for (;;) {
         clock::update_screen();

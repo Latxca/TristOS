@@ -154,7 +154,7 @@ void run_paint_app() {
 
 // 2. devmgr.texe - Device Manager & PCI/Laptop Hardware Inspector
 void run_devmgr_app() {
-    console_write_line("+---------------- devmgr.texe (Device Manager 4.1) ----------------+");
+    console_write_line("+---------------- devmgr.texe (Device Manager 4.1.5) ----------------+");
     hardware::show(system_info());
     drivers::hp_stream::show_summary();
     drivers::platform_intel_dell::show_summary();
@@ -201,7 +201,7 @@ void run_music_app() {
         console_write_line("");
         console_write_line("+---------------- music.texe (Audio & Tone Studio) ----------------+");
         drivers::hda::show_status();
-        console_write_line("  1 - Play TristOS 4.1 Startup Jingle");
+        console_write_line("  1 - Play TristOS 4.1.5 Startup Jingle");
         console_write_line("  2 - Play C-Major Scale (C4..C5)");
         console_write_line("  3 - Play Security Alert Chime");
         console_write_line("  4 - Play Custom Frequency (Hz ms)");
@@ -342,7 +342,7 @@ void run_hashutil_app() {
     char input[128]{};
     console_read_line(input, sizeof(input));
     if (input[0] == '\0') {
-        const char* sample = "TristOS 4.1 Security & Codec Suite";
+        const char* sample = "TristOS 4.1.5 Security & Codec Suite";
         for (size_t i = 0; sample[i] != '\0'; ++i) input[i] = sample[i];
     }
     const size_t len = cstr_len(input);
@@ -376,7 +376,7 @@ void run_clock_app() {
     for (;;) {
         const auto& dt = clock::now();
         console_write_line("");
-        console_write_line("+---------------- clockapp.texe (Clock & Timer 4.1) ----------------+");
+        console_write_line("+---------------- clockapp.texe (Clock & Timer 4.1.5) ----------------+");
         console_write("UTC/Local RTC: ");
         console_write_dec(dt.year); console_write("-");
         console_write_dec(dt.month); console_write("-");
@@ -420,7 +420,7 @@ void run_games_app() {
 
     for (;;) {
         console_write_line("");
-        console_write_line("+---------------- games.texe (TristOS 4.1 Arcade) ----------------+");
+        console_write_line("+---------------- games.texe (TristOS 4.1.5 Arcade) ----------------+");
         console_write_line("  1 - Guess the Number (1..100)   2 - Grid Snake   3 - Reaction Test   0 - Exit");
         console_write("arcade> ");
         char sel[16]{}; console_read_line(sel, sizeof(sel));

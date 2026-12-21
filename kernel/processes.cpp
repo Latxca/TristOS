@@ -4,6 +4,7 @@
 
 #include "processes.hpp"
 #include "clock.hpp"
+#include "cmdhost.hpp"
 #include "fs.hpp"
 #include "kernel.hpp"
 #include "net.hpp"
@@ -118,8 +119,10 @@ void initialize(Table* table) {
     add_svc(table, 34, "certd.texe",        "X.509 trust chain validator",     true,  true,  0,     nullptr);
     add_svc(table, 35, "systemui.texe",     "System UI & theme coordinator",   false, true,  0,     nullptr);
     add_svc(table, 36, "tristexplorer.texe","Shell, Taskbar, WM & Explorer",   false, true,  0,     nullptr);
+    add_svc(table, 37, "cmdhost.texe",      "Console Host upholding tristcmd", true,  true,  500,   cmdhost::daemon_tick);
+    add_svc(table, 38, "tristcmd.texe",     "Primary TristOS command shell",   false, true,  0,     nullptr);
 
-    services::log_event("taskd", services::EventSeverity::Info, "36 system services initialized");
+    services::log_event("taskd", services::EventSeverity::Info, "38 system services initialized");
 }
 
 void tick_all(Table* table, uint64_t now_ms) {

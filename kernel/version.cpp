@@ -20,7 +20,7 @@ constexpr BuildInfo kBuildInfo{
     kCopyright
 };
 
-constexpr const char* kFullVersionString = "TristOS 4.1 x64 (Main-Edition)";
+constexpr const char* kFullVersionString = "TristOS 4.1.5 x64 (Main-Edition)";
 
 constexpr const char* kFullLicenseText =
 R"(TRISTOS PROPRIETARY SOURCE-AVAILABLE LICENSE

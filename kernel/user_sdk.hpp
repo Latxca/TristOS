@@ -66,4 +66,53 @@ inline uint32_t getpid() { return static_cast<uint32_t>(syscall3(20, 0, 0, 0)); 
 inline uint64_t alloc_pages(uint64_t hint_va, uint64_t pages) { return static_cast<uint64_t>(syscall3(21, hint_va, pages, 0)); }
 inline int32_t sched_stats(uint64_t out4[4]) { return static_cast<int32_t>(syscall3(22, reinterpret_cast<uint64_t>(out4), 0, 0)); }
 
+// Federal Law & Regional Age Assurance API (CA AB 1043 / UK OSA / US COPPA)
+enum AgeBracket : uint8_t {
+    kAgeUnknown     = 0,
+    kAgeUnder13     = 1,
+    kAge13To15      = 2,
+    kAge16To17      = 3,
+    kAgeAdult18Plus = 4
+};
+
+struct UserAgeInfo {
+    char username[24];
+    char country[32];
+    char state_region[32];
+    uint16_t age;
+    uint8_t age_provided;
+    uint8_t age_signal_required;
+    uint8_t age_bracket;
+    uint8_t is_adult;
+    uint8_t coppa_restricted;
+    uint8_t ca_ab1043_applies;
+    uint8_t uk_osa_applies;
+    uint8_t telemetry_allowed;
+    uint8_t federal_compliant;
+    uint8_t reserved;
+};
+
+struct FederalComplianceStatus {
+    uint8_t compliant;
+    uint8_t coppa_enforced;
+    uint8_t accessibility_508;
+    uint8_t telemetry_minimized;
+    uint8_t encryption_ear_notice;
+    uint8_t fcc_part15_notice;
+    uint8_t region_configured;
+    uint8_t age_signal_ready;
+};
+
+inline int32_t get_user_age(UserAgeInfo* out) { return static_cast<int32_t>(syscall3(23, reinterpret_cast<uint64_t>(out), 0, 0)); }
+inline int32_t get_compliance_status(FederalComplianceStatus* out) { return static_cast<int32_t>(syscall3(24, reinterpret_cast<uint64_t>(out), 0, 0)); }
+inline const char* age_bracket_name(uint8_t bracket) {
+    switch (bracket) {
+        case kAgeUnder13: return "Under 13";
+        case kAge13To15: return "13-15";
+        case kAge16To17: return "16-17";
+        case kAgeAdult18Plus: return "18+";
+        default: return "Unknown";
+    }
+}
+
 } // namespace trist_sdk

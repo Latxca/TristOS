@@ -2,20 +2,28 @@
 // Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
 
 #include "shell.hpp"
+#include "api.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "audio.hpp"
 #include "boot_logo.hpp"
+#include "c_runtime.h"
 #include "clock.hpp"
+#include "cmdhost.hpp"
+#include "codecs.hpp"
 #include "crypto.hpp"
+#include "drivers/fb_console.hpp"
 #include "drivers/hda.hpp"
 #include "drivers/hp_stream.hpp"
 #include "drivers/intel_uhd.hpp"
 #include "drivers/intel_wifi.hpp"
+#include "drivers/pci.hpp"
 #include "drivers/platform_intel_dell.hpp"
 #include "drivers/power.hpp"
 #include "drivers/rtl8822be.hpp"
 #include "drivers/sdhci.hpp"
 #include "drivers/xhci.hpp"
+#include "hardware.hpp"
+#include "kernel.hpp"
 #include "net.hpp"
 #include "ntfs.hpp"
 #include "partitions.hpp"
@@ -24,9 +32,11 @@
 #include "processes.hpp"
 #include "security_vault.hpp"
 #include "services.hpp"
+#include "settings.hpp"
 #include "storage.hpp"
 #include "store_ota.hpp"
 #include "telephony.hpp"
+#include "users.hpp"
 #include "video.hpp"
 
 namespace trist::shell {
@@ -127,6 +137,20 @@ bool ends_with_ci(const char* str, const char* suffix) {
     size_t xl = str_len(suffix);
     if (xl > sl) return false;
     return str_eq_ci(str + (sl - xl), suffix);
+}
+
+bool contains_ci(const char* haystack, const char* needle) {
+    if (!haystack || !needle || needle[0] == '\0') return false;
+    const size_t nlen = str_len(needle);
+    for (size_t i = 0; haystack[i] != '\0'; ++i) {
+        size_t j = 0;
+        while (j < nlen && haystack[i + j] != '\0' &&
+               to_lower_ascii(haystack[i + j]) == to_lower_ascii(needle[j])) {
+            ++j;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
 }
 
 uint8_t parse_hex_nibble(char c) {
@@ -642,32 +666,265 @@ bool try_invoke_app(const char* target, size_t argc, const char* const* argv) {
 }
 
 void print_help() {
-    out_line("NT 5.1 / TristOS Command Reference:");
-    out_line("  DIR / TREE          List directory contents or folder tree");
-    out_line("  CD / CHDIR          Display or change current directory");
-    out_line("  MD / MKDIR          Create a directory");
-    out_line("  RD / RMDIR          Remove an empty directory");
-    out_line("  TYPE / COPY         Display or copy file contents");
-    out_line("  DEL / ERASE / REN   Delete or rename files");
-    out_line("  CLS / COLOR / PROMPT Clear screen, set VGA colors, or change prompt");
-    out_line("  ECHO / PAUSE        Display text or pause for a keypress");
-    out_line("  SET / PATH          Display or set environment variables");
-    out_line("  VER / VOL / LICENSE Display OS version, volume label, or license");
-    out_line("  WHOAMI / HOSTNAME   Display active user and computer name");
-    out_line("  SYSTEMINFO / TASKLIST / TASKMGR / SERVICES / EVENTS / CHKDSK / MEM / LSBLK / DISKPART / SYNC");
-    out_line("  EXPLORER / DESKTOP / SYSTEMUI / CONTROLPANEL / BACKUP / CALENDAR / CONTACTS");
-    out_line("  IPCONFIG / DHCP / PING / NSLOOKUP / SNTP / HTTP / NETSAFETY");
-    out_line("  HWINFO / WIFI / BATTERY / CLIP");
-    out_line("  NTFS [scan|ls|cat|copy] / BRIGHTNESS / CODECTEST / BOOTLOGO / BEEP");
-    out_line("  STORE [sync|server|install|remove] / OTA [check|download|apply|server|channel]");
-    out_line("  Apps 4.1: PAINT / DEVMGR / MUSIC / HEX / NETTOOLS / HASH / TIMER / GAMES / NOTEPAD");
-    out_line("  INSTALL / SETUP     Launch TristOS Drive Installer & Updater (Lite Mode)");
-    out_line("  LOCK [bfu]          Lock screen (AFU keeps keys) or purge FS keys -> BFU");
-    out_line("  UNLOCK / SECURITY   BFU/AFU vault status, key purge, unlock, and encryption");
-    out_line("  JOURNAL / CACLS     TristFS WAL journal stats & durable file ACL management");
-    out_line("  PE / BT / PPP / MORSE  PE32+ .exe inspector, Bluetooth HCI, PPP dial-up, Morse");
-    out_line("  START / RUN <app>   Invoke a .texe or PE32+ .exe binary in Ring 3");
-    out_line("  EXIT / SHUTDOWN     Exit tristcmd or power off");
+    out_line("tristcmd.texe (Primary TristOS 4.1.5 Shell - Upheld by cmdhost.texe):");
+    out_line("  Files/Unix:  DIR/LS/LL, TREE, CD, PWD, MD/MKDIR, RD/RMDIR, TOUCH, TYPE/CAT/MORE,");
+    out_line("               HEAD, TAIL, COPY/CP, DEL/RM, REN/MV, GREP, FIND, STAT, WC, HEXDUMP");
+    out_line("  Env/Console: CLS/CLEAR, COLOR, PROMPT, ECHO, PAUSE, SET/ENV/EXPORT/UNSET, PATH,");
+    out_line("               HISTORY, TITLE, WHICH, ALIAS, CMDHOST [status|history|title|restart]");
+    out_line("  Sys/HW/PCI:  VER, VOL, LICENSE, WHOAMI, HOSTNAME, DATE/TIME, UPTIME, MEM/FREE,");
+    out_line("               UNAME [-a], CPUINFO, PCI/LSPCI, USB/LSUSB, GPU, AUDIO/HDA, HWINFO,");
+    out_line("               BATTERY, WIFI, BRIGHTNESS, SYSTEMINFO/TASKMGR, SERVICES, KILL, DMESG,");
+    out_line("               LSBLK, CHKDSK, DISKPART, SYNC, REBOOT, SHUTDOWN, EXIT");
+    out_line("  Sec/Law/Net: AGEAPI, COMPLIANCE, USERREGION, LOCK [bfu], UNLOCK, SECURITY, JOURNAL,");
+    out_line("               CACLS, SHA256SUM, IPCONFIG, DHCP, PING, NSLOOKUP, SNTP, HTTP, NETSAFETY");
+    out_line("  Apps/Other:  EXPLORER/DESKTOP, SYSTEMUI, CONTROLPANEL, BACKUP, CALENDAR, CONTACTS,");
+    out_line("               STORE, OTA, NTFS, PAINT, DEVMGR, MUSIC, HEX, NETTOOLS, HASH, TIMER, GAMES,");
+    out_line("               INSTALL/SETUP, START/RUN <app>, PE/BT/PPP/MORSE, CMD/POWERSHELL/BASH -> tristcmd");
+}
+
+void cmd_touch(const char* target_arg) {
+    if (!target_arg || target_arg[0] == '\0') { out_line("Usage: TOUCH <file>"); return; }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) { out_line("Volume T: not mounted."); return; }
+    char fp[fs::kMaxPathLen];
+    resolve_path(target_arg, fp);
+    if (fs::find_path(g_ctx.volume, fp) != nullptr) {
+        out("File exists: T:"); out_line(fp);
+        return;
+    }
+    fs::FileHandle* fh = nullptr;
+    if (fs::open(g_ctx.volume, fp, fs::OpenFlags::Write | fs::OpenFlags::Create, &fh) != fs::Status::Ok) {
+        out_line("TOUCH failed (parent directory missing or access denied).");
+        return;
+    }
+    (void)fs::close(g_ctx.volume, fh);
+    (void)fs::sync(g_ctx.volume);
+    out("Created T:"); out_line(fp);
+}
+
+void cmd_stat(const char* target_arg) {
+    if (!target_arg || target_arg[0] == '\0') { out_line("Usage: STAT <path>"); return; }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) { out_line("Volume T: not mounted."); return; }
+    char fp[fs::kMaxPathLen];
+    resolve_path(target_arg, fp);
+    const fs::FileRecord* rec = fs::find_path(g_ctx.volume, fp);
+    if (!rec) { out_line("The system cannot find the file specified."); return; }
+    out("Path:         T:"); out_line(fp);
+    out("Type:         "); out_line(rec->type == fs::EntryType::Directory ? "Directory" : "File");
+    out("Inode:        "); out_u64(rec->inode); out("  Parent="); out_u64(rec->parent_inode); out_line("");
+    out("Size:         "); out_u64(rec->size_bytes); out_line(" bytes");
+    out("Owner/Group:  uid="); out_u64(rec->owner_uid); out(" gid="); out_u64(rec->group_gid); out_line("");
+    out("SystemSealed: "); out_line(rec->system_sealed ? "YES" : "NO");
+    out("Integrity:    "); out_line(fs::verify_signature(g_ctx.volume, rec) ? "VERIFIED" : "UNVERIFIED");
+}
+
+void cmd_find(const char* pattern) {
+    if (!pattern || pattern[0] == '\0') { out_line("Usage: FIND <name-substring>"); return; }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+    size_t matches = 0;
+    for (size_t i = 0; i < fs::kMaxFileRecords; ++i) {
+        const auto& r = g_ctx.volume->records[i];
+        if (!r.in_use) continue;
+        if (contains_ci(r.name, pattern)) {
+            out(r.type == fs::EntryType::Directory ? "[DIR]  " : "[FILE] ");
+            out(r.name);
+            out("  (inode="); out_u64(r.inode);
+            out(" size="); out_u64(r.size_bytes); out_line(")");
+            ++matches;
+        }
+    }
+    out("Matches: "); out_u64(matches); out_line("");
+}
+
+bool read_whole_file_small(const char* full_path, uint8_t* out_buf, size_t cap, size_t* out_read) {
+    const fs::FileRecord* rec = fs::find_path(g_ctx.volume, full_path);
+    if (!rec || rec->type == fs::EntryType::Directory) {
+        out_line("File not found or is a directory.");
+        return false;
+    }
+    const size_t want = (rec->size_bytes < cap - 1) ? static_cast<size_t>(rec->size_bytes) : (cap - 1);
+    size_t got = 0;
+    if (want > 0) {
+        const fs::Status st = fs::read_file_bytes(g_ctx.volume, full_path, 0, want, out_buf, &got);
+        if (st == fs::Status::KeyLocked) {
+            out_line("Access blocked: BFU mode (FS keys purged). Run UNLOCK.");
+            return false;
+        }
+        if (st != fs::Status::Ok) {
+            out_line("Read error.");
+            return false;
+        }
+    }
+    out_buf[got] = '\0';
+    if (out_read) *out_read = got;
+    return true;
+}
+
+void cmd_grep(const char* needle, const char* file_arg) {
+    if (!needle || !file_arg) { out_line("Usage: GREP <pattern> <file>"); return; }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+    char fp[fs::kMaxPathLen];
+    resolve_path(file_arg, fp);
+    static uint8_t buf[4096];
+    size_t rd = 0;
+    if (!read_whole_file_small(fp, buf, sizeof(buf), &rd)) return;
+
+    uint32_t lineno = 1, hits = 0;
+    size_t pos = 0;
+    while (pos < rd) {
+        size_t ls = pos;
+        while (pos < rd && buf[pos] != '\n' && buf[pos] != '\r') ++pos;
+        const char saved = static_cast<char>(buf[pos]);
+        buf[pos] = '\0';
+        const char* line = reinterpret_cast<const char*>(&buf[ls]);
+        if (contains_ci(line, needle)) {
+            out_u64(lineno); out(": "); out_line(line);
+            ++hits;
+        }
+        buf[pos] = static_cast<uint8_t>(saved);
+        if (pos < rd && buf[pos] == '\r') ++pos;
+        if (pos < rd && buf[pos] == '\n') ++pos;
+        ++lineno;
+    }
+    if (hits == 0) out_line("(no matches)");
+}
+
+void cmd_wc(const char* file_arg) {
+    if (!file_arg) { out_line("Usage: WC <file>"); return; }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+    char fp[fs::kMaxPathLen];
+    resolve_path(file_arg, fp);
+    static uint8_t buf[4096];
+    size_t rd = 0;
+    if (!read_whole_file_small(fp, buf, sizeof(buf), &rd)) return;
+    uint64_t lines = 0, words = 0;
+    bool in_word = false;
+    for (size_t i = 0; i < rd; ++i) {
+        const char ch = static_cast<char>(buf[i]);
+        if (ch == '\n') ++lines;
+        const bool ws = (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r');
+        if (ws) in_word = false;
+        else if (!in_word) { in_word = true; ++words; }
+    }
+    out("  lines="); out_u64(lines);
+    out("  words="); out_u64(words);
+    out("  bytes="); out_u64(rd);
+    out("  T:"); out_line(fp);
+}
+
+void cmd_head_tail(const char* file_arg, bool tail, uint32_t max_lines) {
+    if (!file_arg) { out_line(tail ? "Usage: TAIL <file> [lines]" : "Usage: HEAD <file> [lines]"); return; }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+    char fp[fs::kMaxPathLen];
+    resolve_path(file_arg, fp);
+    static uint8_t buf[4096];
+    size_t rd = 0;
+    if (!read_whole_file_small(fp, buf, sizeof(buf), &rd)) return;
+
+    uint32_t total_lines = 0;
+    for (size_t i = 0; i < rd; ++i) if (buf[i] == '\n') ++total_lines;
+    const uint32_t skip = (tail && total_lines > max_lines) ? (total_lines - max_lines) : 0;
+
+    uint32_t cur_line = 0, printed = 0;
+    size_t pos = 0;
+    while (pos < rd) {
+        size_t ls = pos;
+        while (pos < rd && buf[pos] != '\n') ++pos;
+        const bool do_print = tail ? (cur_line >= skip) : (printed < max_lines);
+        if (do_print) {
+            const uint8_t saved = buf[pos];
+            buf[pos] = '\0';
+            out_line(reinterpret_cast<const char*>(&buf[ls]));
+            buf[pos] = saved;
+            ++printed;
+        }
+        if (pos < rd && buf[pos] == '\n') ++pos;
+        ++cur_line;
+    }
+}
+
+void cmd_hexdump(const char* file_arg, uint32_t max_bytes) {
+    if (!file_arg) { out_line("Usage: HEXDUMP <file> [bytes]"); return; }
+    if (!g_ctx.volume || !g_ctx.volume->mounted) return;
+    char fp[fs::kMaxPathLen];
+    resolve_path(file_arg, fp);
+    static uint8_t buf[512];
+    size_t rd = 0;
+    if (!read_whole_file_small(fp, buf, sizeof(buf), &rd)) return;
+    if (rd > max_bytes) rd = max_bytes;
+    char line[96]{};
+    for (size_t off = 0; off < rd; off += 16) {
+        const size_t n = (rd - off > 16) ? 16 : (rd - off);
+        (void)trist_c_hex_format_line(off, &buf[off], n, line, sizeof(line));
+        out_line(line);
+    }
+}
+
+void cmd_sha256_file_or_text(const char* arg) {
+    if (!arg || arg[0] == '\0') { out_line("Usage: SHA256SUM <file|text>"); return; }
+    uint8_t digest[32]{};
+    static uint8_t buf[4096];
+    char fp[fs::kMaxPathLen];
+    resolve_path(arg, fp);
+    if (g_ctx.volume && g_ctx.volume->mounted && fs::find_path(g_ctx.volume, fp) != nullptr) {
+        size_t rd = 0;
+        if (!read_whole_file_small(fp, buf, sizeof(buf), &rd)) return;
+        trist_sha256(buf, rd, digest);
+        out("SHA256(T:"); out(fp); out(")=");
+    } else {
+        trist_sha256(reinterpret_cast<const uint8_t*>(arg), str_len(arg), digest);
+        out("SHA256(\""); out(arg); out("\")=");
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    char hex_out[65]{};
+    for (size_t i = 0; i < 32; ++i) {
+        hex_out[i * 2] = kHex[(digest[i] >> 4) & 0xF];
+        hex_out[i * 2 + 1] = kHex[digest[i] & 0xF];
+    }
+    out_line(hex_out);
+}
+
+void cmd_lspci() {
+    const size_t count = drivers::pci::device_count();
+    out("PCI Devices ("); out_u64(count); out_line("):");
+    for (size_t i = 0; i < count; ++i) {
+        const auto* d = drivers::pci::get_device(i);
+        if (!d) continue;
+        out("  "); out_hex(d->bus); out(":"); out_hex(d->slot); out("."); out_u64(d->func);
+        out(" VID:DID=0x"); out_hex(d->vendor_id); out(":0x"); out_hex(d->device_id);
+        out(" class=0x"); out_hex(d->class_code); out(".0x"); out_hex(d->subclass);
+        out(" IRQ="); out_u64(d->irq_line);
+        out(" BAR0=0x"); out_hex(d->bar[0]);
+        out_line("");
+    }
+}
+
+void cmd_which(const char* name) {
+    if (!name || name[0] == '\0') { out_line("Usage: WHICH <command>"); return; }
+    static constexpr const char* kShells[] = {
+        "tristcmd", "cmdhost", "cmd", "cmd.exe", "powershell", "powershell.exe",
+        "pwsh", "sh", "bash", "zsh", "terminal", "conhost", "conhost.exe"
+    };
+    for (const char* s : kShells) {
+        if (str_eq_ci(name, s)) {
+            out_line("T:\\TristOS\\System504\\tristcmd.texe (upheld by cmdhost.texe)");
+            return;
+        }
+    }
+    if (g_ctx.volume && g_ctx.volume->mounted) {
+        char path_a[96] = "/Programs/";
+        char path_b[96] = "/TristOS/System504/";
+        size_t pa = 10, pb = 19;
+        for (size_t i = 0; name[i] != '\0' && pa + 6 < sizeof(path_a); ++i) path_a[pa++] = to_lower_ascii(name[i]);
+        for (size_t i = 0; name[i] != '\0' && pb + 6 < sizeof(path_b); ++i) path_b[pb++] = to_lower_ascii(name[i]);
+        const char* ext = ends_with_ci(name, ".texe") ? "" : ".texe";
+        for (size_t i = 0; ext[i] != '\0' && pa + 1 < sizeof(path_a); ++i) path_a[pa++] = ext[i];
+        for (size_t i = 0; ext[i] != '\0' && pb + 1 < sizeof(path_b); ++i) path_b[pb++] = ext[i];
+        path_a[pa] = '\0';
+        path_b[pb] = '\0';
+        if (fs::find_path(g_ctx.volume, path_a)) { out("T:"); out_line(path_a); return; }
+        if (fs::find_path(g_ctx.volume, path_b)) { out("T:"); out_line(path_b); return; }
+    }
+    out("builtin tristcmd.texe or unknown: "); out_line(name);
 }
 
 uint32_t parse_u32_simple(const char* s, uint32_t fallback) {
@@ -689,6 +946,9 @@ void init(const CommandContext& ctx) {
     set_env_var("SystemDrive", "T:");
     set_env_var("SystemRoot", "T:\\System");
     set_env_var("PATH", "T:\\System;T:\\");
+    set_env_var("COMSPEC", "T:\\TristOS\\System504\\tristcmd.texe");
+    set_env_var("SHELL", "T:\\TristOS\\System504\\tristcmd.texe");
+    set_env_var("CMDHOST", "T:\\TristOS\\System504\\cmdhost.texe");
     set_env_var("USERNAME", g_ctx.active_username ? g_ctx.active_username : "Administrator");
     set_env_var("COMPUTERNAME", g_ctx.hostname ? g_ctx.hostname : "TRISTOS-PC");
 }
@@ -698,22 +958,32 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
     if (!raw_line) return false;
 
     char scratch[kMaxLineLen];
+    if (raw_line[0] == '!' && raw_line[1] == '!' && raw_line[2] == '\0') {
+        const size_t n = cmdhost::history_count();
+        const char* prev = (n > 0) ? cmdhost::history_entry(n - 1) : nullptr;
+        if (!prev) { out_line("No previous command in cmdhost history."); return true; }
+        out_line(prev);
+        return execute_line(prev, out_should_exit);
+    }
     str_copy(scratch, sizeof(scratch), raw_line);
 
     const char* argv[kMaxArgs]{};
     const size_t argc = parse_args(scratch, argv);
     if (argc == 0) return true;
 
+    cmdhost::record_command(raw_line);
     const char* cmd = argv[0];
 
-    if (str_eq_ci(cmd, "help") || str_eq(cmd, "/?")) {
+    if (str_eq_ci(cmd, "help") || str_eq(cmd, "/?") || str_eq_ci(cmd, "man")) {
         print_help();
     } else if (str_eq_ci(cmd, "rem")) {
         // Batch comment line: no-op
-    } else if (str_eq_ci(cmd, "cls")) {
+    } else if (str_eq_ci(cmd, "cls") || str_eq_ci(cmd, "clear")) {
         if (g_ctx.clear_screen) g_ctx.clear_screen();
-    } else if (str_eq_ci(cmd, "dir")) {
+    } else if (str_eq_ci(cmd, "dir") || str_eq_ci(cmd, "ls") || str_eq_ci(cmd, "ll")) {
         cmd_dir(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "pwd")) {
+        out("T:"); out_line(g_cwd);
     } else if (str_eq_ci(cmd, "tree")) {
         cmd_tree(argc > 1 ? argv[1] : nullptr);
     } else if (str_eq_ci(cmd, "cd") || str_eq_ci(cmd, "chdir")) {
@@ -722,13 +992,31 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         cmd_mkdir(argc > 1 ? argv[1] : nullptr);
     } else if (str_eq_ci(cmd, "rd") || str_eq_ci(cmd, "rmdir")) {
         cmd_rmdir(argc > 1 ? argv[1] : nullptr);
-    } else if (str_eq_ci(cmd, "type")) {
+    } else if (str_eq_ci(cmd, "touch")) {
+        cmd_touch(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "type") || str_eq_ci(cmd, "cat") || str_eq_ci(cmd, "more")) {
         cmd_type(argc > 1 ? argv[1] : nullptr);
-    } else if (str_eq_ci(cmd, "copy")) {
+    } else if (str_eq_ci(cmd, "head")) {
+        cmd_head_tail(argc > 1 ? argv[1] : nullptr, false, argc > 2 ? parse_u32_simple(argv[2], 10) : 10u);
+    } else if (str_eq_ci(cmd, "tail")) {
+        cmd_head_tail(argc > 1 ? argv[1] : nullptr, true, argc > 2 ? parse_u32_simple(argv[2], 10) : 10u);
+    } else if (str_eq_ci(cmd, "stat")) {
+        cmd_stat(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "wc")) {
+        cmd_wc(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "grep")) {
+        cmd_grep(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr);
+    } else if (str_eq_ci(cmd, "find")) {
+        cmd_find(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "hexdump") || str_eq_ci(cmd, "xxd")) {
+        cmd_hexdump(argc > 1 ? argv[1] : nullptr, argc > 2 ? parse_u32_simple(argv[2], 256) : 256u);
+    } else if (str_eq_ci(cmd, "sha256sum") || str_eq_ci(cmd, "checksum")) {
+        cmd_sha256_file_or_text(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "copy") || str_eq_ci(cmd, "cp")) {
         cmd_copy(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr);
-    } else if (str_eq_ci(cmd, "del") || str_eq_ci(cmd, "erase")) {
+    } else if (str_eq_ci(cmd, "del") || str_eq_ci(cmd, "erase") || str_eq_ci(cmd, "rm")) {
         cmd_del(argc > 1 ? argv[1] : nullptr);
-    } else if (str_eq_ci(cmd, "ren") || str_eq_ci(cmd, "rename")) {
+    } else if (str_eq_ci(cmd, "ren") || str_eq_ci(cmd, "rename") || str_eq_ci(cmd, "mv")) {
         cmd_rename(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr);
     } else if (str_eq_ci(cmd, "echo")) {
         if (argc == 1) {
@@ -762,7 +1050,7 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         out_line(" Volume Serial Number is 5452-5354");
     } else if (str_eq_ci(cmd, "ver")) {
         if (g_ctx.on_version) g_ctx.on_version();
-        else out_line("TristOS [Version 4.1.0]");
+        else out_line("TristOS [Version 4.1.5]");
     } else if (str_eq_ci(cmd, "license")) {
         if (g_ctx.on_license) g_ctx.on_license();
     } else if (str_eq_ci(cmd, "date") || str_eq_ci(cmd, "time")) {
@@ -1289,8 +1577,76 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         const uint16_t ms = static_cast<uint16_t>(argc > 2 ? parse_u32_simple(argv[2], 120) : 120);
         (void)audio::play_tone(freq, ms);
     } else if (str_eq_ci(cmd, "whoami")) {
+        const users::User* au = users::active_user();
         out("tristos\\");
-        out_line(g_ctx.active_username ? g_ctx.active_username : "Administrator");
+        out_line(au ? au->name : (g_ctx.active_username ? g_ctx.active_username : "Administrator"));
+        if (au != nullptr) {
+            out("  Region: "); out(au->country[0] ? au->country : "Unspecified");
+            out(" / "); out(au->state_region[0] ? au->state_region : "Unspecified");
+            if (au->age_provided) {
+                out("  Age="); out_u64(au->age);
+                out(" ("); out(users::age_bracket_name(au->age_bracket)); out(")");
+            }
+            out_line("");
+        }
+    } else if (str_eq_ci(cmd, "ageapi")) {
+        api::UserAgeInfo age_info{};
+        const api::Status st = api::get_user_age_info(age_info);
+        if (st == api::Status::NotAuthenticated) {
+            out_line("Age API: no signed-in user session (NotAuthenticated).");
+        } else {
+            out("Signed-in user:   "); out_line(age_info.username);
+            out("Country / State:  "); out(age_info.country); out(" / "); out_line(age_info.state_region);
+            out("Age required:     "); out_line(age_info.age_signal_required ? "YES (CA AB 1043 / UK OSA)" : "NO (Optional)");
+            out("Stored age:       ");
+            if (age_info.age_provided) { out_u64(age_info.age); out_line(""); }
+            else { out_line("Not provided"); }
+            out("Age bracket API:  "); out_line(users::age_bracket_name(age_info.age_bracket));
+            out("Adult (18+):      "); out_line(age_info.is_adult ? "YES" : "NO");
+            out("COPPA (<13):      "); out_line(age_info.coppa_restricted ? "RESTRICTED (telemetry OFF)" : "No");
+            out("Laws active:      ");
+            if (age_info.ca_ab1043_applies) out("CA-AB1043 ");
+            if (age_info.uk_osa_applies) out("UK-OSA ");
+            out_line("US-Federal");
+        }
+    } else if (str_eq_ci(cmd, "compliance")) {
+        api::FederalComplianceStatus cs{};
+        (void)api::get_compliance_status(cs);
+        out("Federal Compliance: "); out_line(cs.compliant ? "COMPLIANT" : "ACTION REQUIRED");
+        out("  US COPPA (15 U.S.C. 6501):   "); out_line(cs.coppa_enforced ? "ACTIVE" : "OFF");
+        out("  Telemetry minimization:      "); out_line(cs.telemetry_minimized ? "ACTIVE (OFF by default)" : "Telemetry ON");
+        out("  US Section 508 / CVAA:       "); out_line(cs.accessibility_508 ? "ACTIVE" : "OFF");
+        out("  US EAR Crypto / FCC Part 15: "); out_line((cs.encryption_ear_notice && cs.fcc_part15_notice) ? "DISCLOSED" : "MISSING");
+        out("  User Region Configured:      "); out_line(cs.region_configured ? "YES" : "NO");
+        out("  OS Age API Signal Ready:     "); out_line(cs.age_signal_ready ? "YES" : "NEEDS AGE (CA/UK)");
+    } else if (str_eq_ci(cmd, "userregion")) {
+        users::User* au = users::active_user();
+        if (!au) {
+            out_line("No active signed-in user.");
+        } else if (argc < 3) {
+            out_line("Usage: USERREGION <country> <state> [age]");
+        } else {
+            uint16_t age_val = 0;
+            bool has_age = false;
+            if (argc >= 4) {
+                const uint32_t parsed = parse_u32_simple(argv[3], 0);
+                if (parsed >= 1 && parsed <= 125) {
+                    age_val = static_cast<uint16_t>(parsed);
+                    has_age = true;
+                }
+            }
+            if (users::set_user_region_and_age(au, argv[1], argv[2], age_val, has_age)) {
+                au->federal_compliance_ack = 1;
+                if (g_ctx.volume && users::active_database()) {
+                    (void)users::save_database(g_ctx.volume, users::active_database());
+                }
+                out("Updated region="); out(au->country); out("/"); out(au->state_region);
+                if (au->age_provided) { out(" age="); out_u64(au->age); }
+                out_line(" (saved to users.db).");
+            } else {
+                out_line("Failed: California and United Kingdom require a valid age (1-125).");
+            }
+        }
     } else if (str_eq_ci(cmd, "hostname")) {
         out_line(g_ctx.hostname ? g_ctx.hostname : "TRISTOS-PC");
     } else if (str_eq_ci(cmd, "path")) {
@@ -1301,7 +1657,7 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
             out("PATH=");
             out_line(p ? p : "(null)");
         }
-    } else if (str_eq_ci(cmd, "set")) {
+    } else if (str_eq_ci(cmd, "set") || str_eq_ci(cmd, "env") || str_eq_ci(cmd, "export")) {
         if (argc == 1) {
             for (size_t i = 0; i < kMaxEnvVars; ++i) {
                 if (g_env[i].in_use) {
@@ -1331,6 +1687,106 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
                 }
             }
         }
+    } else if (str_eq_ci(cmd, "unset")) {
+        if (argc < 2) out_line("Usage: UNSET <VAR>");
+        else set_env_var(argv[1], "");
+    } else if (str_eq_ci(cmd, "which")) {
+        cmd_which(argc > 1 ? argv[1] : nullptr);
+    } else if (str_eq_ci(cmd, "history") || str_eq_ci(cmd, "hist")) {
+        if (argc > 1 && str_eq_ci(argv[1], "clear")) {
+            cmdhost::clear_history();
+            out_line("Command history cleared.");
+        } else {
+            const size_t n = cmdhost::history_count();
+            for (size_t i = 0; i < n; ++i) {
+                out("  "); out_u64(i + 1); out(": ");
+                out_line(cmdhost::history_entry(i));
+            }
+        }
+    } else if (str_eq_ci(cmd, "alias")) {
+        out_line("tristcmd.texe replaces: cmd, cmd.exe, powershell, powershell.exe, pwsh, bash, sh, zsh, terminal");
+        out_line("Dual aliases: ls/ll->dir, cat/more->type, cp->copy, mv->ren, rm->del, clear->cls, env/export->set, lspci->pci, lsusb->usb, dmesg->events");
+    } else if (str_eq_ci(cmd, "title")) {
+        if (argc < 2) { out("Title: "); out_line(cmdhost::status().title); }
+        else { cmdhost::set_title(argv[1]); out("Console host title updated: "); out_line(cmdhost::status().title); }
+    } else if (str_eq_ci(cmd, "free")) {
+        const uint64_t total_k = pmm::total_memory_bytes() / 1024ULL;
+        const uint64_t used_k = static_cast<uint64_t>(pmm::used_frame_count()) * 4ULL;
+        const uint64_t free_k = static_cast<uint64_t>(pmm::free_frame_count()) * 4ULL;
+        out("Memory (KiB): total="); out_u64(total_k);
+        out("  used="); out_u64(used_k);
+        out("  free="); out_u64(free_k); out_line("");
+    } else if (str_eq_ci(cmd, "uname")) {
+        out("TristOS 4.1.5 x86_64 ");
+        out_line(g_ctx.hostname ? g_ctx.hostname : "TRISTOS-X64");
+        if (argc > 1 && str_eq_ci(argv[1], "-a")) {
+            const auto* si = trist::system_info();
+            if (si) {
+                out("  CPU="); out(si->cpu_vendor); out(" "); out_line(si->cpu_brand);
+                out("  Board="); out(si->system_vendor); out(" "); out_line(si->system_product);
+            }
+        }
+    } else if (str_eq_ci(cmd, "cpuinfo")) {
+        const auto* si = trist::system_info();
+        if (si) {
+            out("CPU Vendor: "); out_line(si->cpu_vendor);
+            out("CPU Brand:  "); out_line(si->cpu_brand);
+            out("Cores:      "); out_u64(si->logical_cpus); out_line("");
+        }
+        drivers::platform_intel_dell::show_summary();
+    } else if (str_eq_ci(cmd, "pci") || str_eq_ci(cmd, "lspci")) {
+        cmd_lspci();
+    } else if (str_eq_ci(cmd, "usb") || str_eq_ci(cmd, "lsusb")) {
+        drivers::xhci::show_ports();
+    } else if (str_eq_ci(cmd, "audio") || str_eq_ci(cmd, "hda")) {
+        drivers::hda::show_status();
+    } else if (str_eq_ci(cmd, "gpu") || str_eq_ci(cmd, "video")) {
+        drivers::intel_uhd::show_status();
+    } else if (str_eq_ci(cmd, "cmdhost") || str_eq_ci(cmd, "conhost") || str_eq_ci(cmd, "conhost.exe")) {
+        if (argc <= 1 || str_eq_ci(argv[1], "status")) {
+            cmdhost::show_status();
+        } else if (str_eq_ci(argv[1], "history")) {
+            const size_t n = cmdhost::history_count();
+            for (size_t i = 0; i < n; ++i) { out("  "); out_u64(i + 1); out(": "); out_line(cmdhost::history_entry(i)); }
+        } else if (str_eq_ci(argv[1], "uphold") && argc >= 3) {
+            cmdhost::set_auto_uphold(str_eq_ci(argv[2], "on") || str_eq_ci(argv[2], "1"));
+            cmdhost::show_status();
+        } else if (str_eq_ci(argv[1], "restart")) {
+            cmdhost::request_restart();
+            if (out_should_exit) *out_should_exit = true;
+        } else if (str_eq_ci(argv[1], "title") && argc >= 3) {
+            cmdhost::set_title(argv[2]);
+            out("Console title set: "); out_line(cmdhost::status().title);
+        } else {
+            out_line("Usage: CMDHOST [status | history | uphold <on|off> | title <txt> | restart]");
+        }
+    } else if (str_eq_ci(cmd, "tristcmd") || str_eq_ci(cmd, "tristcmd.texe") ||
+               str_eq_ci(cmd, "cmd") || str_eq_ci(cmd, "cmd.exe") ||
+               str_eq_ci(cmd, "powershell") || str_eq_ci(cmd, "powershell.exe") ||
+               str_eq_ci(cmd, "pwsh") || str_eq_ci(cmd, "bash") ||
+               str_eq_ci(cmd, "sh") || str_eq_ci(cmd, "zsh") ||
+               str_eq_ci(cmd, "terminal") || str_eq_ci(cmd, "command")) {
+        if (argc >= 3 && (str_eq_ci(argv[1], "/c") || str_eq_ci(argv[1], "-c"))) {
+            char sub[kMaxLineLen]{};
+            size_t sp = 0;
+            for (size_t i = 2; i < argc; ++i) {
+                if (i > 2 && sp + 1 < sizeof(sub)) sub[sp++] = ' ';
+                for (size_t k = 0; argv[i][k] != '\0' && sp + 1 < sizeof(sub); ++k) sub[sp++] = argv[i][k];
+            }
+            sub[sp] = '\0';
+            (void)execute_line(sub, nullptr);
+        } else {
+            out("[cmdhost.texe] ");
+            if (!str_eq_ci(cmd, "tristcmd") && !str_eq_ci(cmd, "tristcmd.texe")) {
+                out(cmd);
+                out(" is replaced by ");
+            }
+            out_line("tristcmd.texe (active session upheld by cmdhost.texe).");
+            cmdhost::show_status();
+        }
+    } else if (str_eq_ci(cmd, "kill")) {
+        if (argc < 2) out_line("Usage: KILL <service.texe>");
+        else out_line(processes::stop_service(trist::service_table(), argv[1]) ? "Service stopped." : "Cannot stop protected or unknown service.");
     } else if (str_eq_ci(cmd, "chkdsk")) {
         if (!g_ctx.volume || !g_ctx.volume->mounted) {
             out_line("Volume T: is not mounted.");
@@ -1356,7 +1812,7 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
         } else {
             out_line("Usage: SERVICES [list | start <name> | stop <name> | restart <name>]");
         }
-    } else if (str_eq_ci(cmd, "events")) {
+    } else if (str_eq_ci(cmd, "events") || str_eq_ci(cmd, "dmesg") || str_eq_ci(cmd, "logs")) {
         const size_t n = services::event_count();
         out("Event log ("); out_u64(n); out_line(" entries):");
         for (size_t i = 0; i < n; ++i) {
@@ -1410,6 +1866,9 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
             out(argv[1]);
             out_line("'. Make sure you typed the name correctly.");
         }
+    } else if (str_eq_ci(cmd, "reboot") || str_eq_ci(cmd, "restart")) {
+        out_line("System reboot initiated...");
+        drivers::power::reboot();
     } else if (str_eq_ci(cmd, "shutdown")) {
         out_line("System shutdown initiated...");
         if (g_ctx.power_off) g_ctx.power_off();
@@ -1449,7 +1908,7 @@ bool execute_line(const char* raw_line, bool* out_should_exit) {
 }
 
 void run() {
-    out_line("TristOS [Version 4.1.0]");
+    out_line("tristcmd.texe [TristOS Version 4.1.5] (Console Host: cmdhost.texe)");
     out_line("(C) Copyright 2026 Aaron Sumler.");
     out_line("");
 

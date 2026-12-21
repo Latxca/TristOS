@@ -17,6 +17,11 @@ struct SystemSettings {
     bool defender_realtime = true;
     bool camera_cutoff = true;
     bool microphone_cutoff = true;
+    // Federal Law & Regional Age Assurance defaults (US COPPA / Sec. 508 / CA AB 1043 / UK OSA)
+    bool telemetry_enabled = false;
+    bool section508_high_contrast = false;
+    bool coppa_parental_gate = true;
+    bool regional_age_api_enabled = true;
     char hostname[32] = "TRISTOS-X64";
     char prompt_prefix[16] = "T:\\>";
 };

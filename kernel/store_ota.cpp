@@ -3,6 +3,7 @@
 // See LICENSE in the repository root or trist::version::license_text() for full terms.
 
 #include "store_ota.hpp"
+#include "api.hpp"
 #include "codecs.hpp"
 #include "drivers/power.hpp"
 #include "fs.hpp"
@@ -180,12 +181,12 @@ void seed_builtin_catalog() {
         }
     };
 
-    add(ItemKind::Game, "games",    "Trist Arcade (Snake & Guess)", "4.1", "/store/pkgs/games.texe",    "Classic Snake, Guess & Reaction arcade");
-    add(ItemKind::App,  "paint",    "Trist Paint Studio",           "4.1", "/store/pkgs/paint.texe",    "ASCII & pixel canvas drawing studio");
-    add(ItemKind::App,  "music",    "Trist Music & HDA Studio",     "4.1", "/store/pkgs/music.texe",    "Chiptune tone sequencer & audio mixer");
-    add(ItemKind::App,  "hashutil", "Crypto & Hash Suite",          "4.1", "/store/pkgs/hashutil.texe", "SHA-256, HMAC, Base64 & CRC32 tool");
-    add(ItemKind::App,  "hexedit",  "Hex & Sector Inspector",       "4.1", "/store/pkgs/hexedit.texe",  "Inspect T: files & raw LBA sectors");
-    add(ItemKind::App,  "nettools", "Network & Safety Suite",       "4.1", "/store/pkgs/nettools.texe", "Wi-Fi 5, ARP, DHCP & anti-DDoS tools");
+    add(ItemKind::Game, "games",    "Trist Arcade (Snake & Guess)", "4.1.5", "/store/pkgs/games.texe",    "Classic Snake, Guess & Reaction arcade");
+    add(ItemKind::App,  "paint",    "Trist Paint Studio",           "4.1.5", "/store/pkgs/paint.texe",    "ASCII & pixel canvas drawing studio");
+    add(ItemKind::App,  "music",    "Trist Music & HDA Studio",     "4.1.5", "/store/pkgs/music.texe",    "Chiptune tone sequencer & audio mixer");
+    add(ItemKind::App,  "hashutil", "Crypto & Hash Suite",          "4.1.5", "/store/pkgs/hashutil.texe", "SHA-256, HMAC, Base64 & CRC32 tool");
+    add(ItemKind::App,  "hexedit",  "Hex & Sector Inspector",       "4.1.5", "/store/pkgs/hexedit.texe",  "Inspect T: files & raw LBA sectors");
+    add(ItemKind::App,  "nettools", "Network & Safety Suite",       "4.1.5", "/store/pkgs/nettools.texe", "Wi-Fi 5, ARP, DHCP & anti-DDoS tools");
     add(ItemKind::Game, "spaceinv", "Starfall Shooter (ServerPkg)", "1.0", "/store/pkgs/spaceinv.texe", "Sample server-hosted arcade game pkg");
     add(ItemKind::App,  "notespro", "Notes Pro (ServerPkg)",        "1.0", "/store/pkgs/notespro.texe", "Sample server-hosted markdown notebook");
 }
@@ -420,6 +421,20 @@ bool install_store_item(const char* id) {
     if (!vol || !vol->mounted) {
         console_write_line("Trist Store: volume T: not mounted.");
         return false;
+    }
+
+    // Consult the OS Signed-In User Age API before downloading Store packages
+    api::UserAgeInfo age_info{};
+    const api::Status age_st = api::get_user_age_info(age_info);
+    if (age_st == api::Status::AgeRequired) {
+        console_write_line("AGE COMPLIANCE BLOCK: California/UK user must set age in Settings -> Compliance.");
+        services::log_event("store", services::EventSeverity::Security, "Blocked install: required regional age unset");
+        return false;
+    }
+    if (age_st == api::Status::Ok && age_info.coppa_restricted != 0) {
+        console_write("COPPA / Minor Age Signal: account=");
+        console_write(age_info.username);
+        console_write_line(" is Under-13; telemetry disabled and minor safeguards active.");
     }
 
     char pkg_url[kMaxUrlLen]{};
@@ -722,9 +737,23 @@ void run_store_app() {
     init();
     for (;;) {
         console_write_line("");
-        console_write_line("+---------------- store.texe (Trist Store 4.1) ----------------+");
+        console_write_line("+---------------- store.texe (Trist Store 4.1.5) ----------------+");
         console_write("  Server: "); console_write_line(g_store_cfg.server_url);
         console_write("  Unsigned pkgs: "); console_write_line(g_store_cfg.allow_unsigned ? "ALLOWED" : "BLOCKED (SHA-256 required)");
+        {
+            api::UserAgeInfo age_info{};
+            const api::Status ast = api::get_user_age_info(age_info);
+            console_write("  Age API Signal: ");
+            if (ast == api::Status::Ok || ast == api::Status::AgeRequired) {
+                console_write(age_info.country);
+                console_write("/");
+                console_write(age_info.state_region);
+                console_write(" | bracket=");
+                console_write_line(users::age_bracket_name(age_info.age_bracket));
+            } else {
+                console_write_line("No signed-in user");
+            }
+        }
         console_write_line("  Catalog:");
         for (size_t i = 0; i < g_item_count; ++i) {
             const auto& it = g_items[i];

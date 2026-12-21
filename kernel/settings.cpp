@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Aaron Sumler. All Rights Reserved.
 
 #include "settings.hpp"
+#include "api.hpp"
 #include "clock.hpp"
 #include "devices.hpp"
 #include "kernel.hpp"
 #include "net.hpp"
 #include "store_ota.hpp"
+#include "users.hpp"
 #include "version.hpp"
 
 namespace trist {
@@ -201,6 +203,107 @@ void security_settings_menu() {
     }
 }
 
+void compliance_region_menu() {
+    for (;;) {
+        api::UserAgeInfo age_info{};
+        const api::Status ast = api::get_user_age_info(age_info);
+        api::FederalComplianceStatus comp{};
+        (void)api::get_compliance_status(comp);
+
+        console_write_line("");
+        console_write_line("--- Federal Law & Regional Age Assurance ---");
+        console_write("  Federal compliance active: ");
+        print_bool(comp.compliant != 0);
+        console_write("  COPPA (15 U.S.C. 6501) protection: ");
+        print_bool(g_settings.coppa_parental_gate);
+        console_write("  Telemetry minimized (default OFF): ");
+        print_bool(!g_settings.telemetry_enabled);
+        console_write("  Section 508 High Contrast mode: ");
+        print_bool(g_settings.section508_high_contrast);
+        console_write("  Signed-in user Age API enabled: ");
+        print_bool(g_settings.regional_age_api_enabled);
+        if (ast == api::Status::Ok || ast == api::Status::AgeRequired) {
+            console_write("  Signed-in account: ");
+            console_write_line(age_info.username);
+            console_write("  Country / State: ");
+            console_write(age_info.country);
+            console_write(" / ");
+            console_write_line(age_info.state_region);
+            console_write("  Stored age: ");
+            if (age_info.age_provided) {
+                console_write_dec(age_info.age);
+                console_write("  bracket=");
+                console_write_line(users::age_bracket_name(age_info.age_bracket));
+            } else {
+                console_write_line(age_info.age_signal_required ? "REQUIRED (not set)" : "Not specified");
+            }
+        } else {
+            console_write_line("  No signed-in user account.");
+        }
+
+        console_write_line("  1 - Update Country, State & User Age");
+        console_write_line("  2 - Toggle Section 508 High Contrast console");
+        console_write_line("  3 - Toggle COPPA Under-13 safeguard policy");
+        console_write_line("  4 - Toggle OS Age API signal sharing");
+        console_write_line("  0 - Back");
+        console_write("compliance> ");
+
+        char line[16];
+        console_read_line(line, sizeof(line), true);
+        if (str_eq(line, "0")) {
+            return;
+        } else if (str_eq(line, "1")) {
+            users::User* u = users::active_user();
+            if (!u) {
+                console_write_line("No active signed-in user.");
+                continue;
+            }
+            char c_in[32]{};
+            char s_in[32]{};
+            char a_in[16]{};
+            console_write("Country (e.g. United States, United Kingdom): ");
+            console_read_line(c_in, sizeof(c_in), true);
+            console_write("State / Region (e.g. California, Texas, or blank): ");
+            console_read_line(s_in, sizeof(s_in), true);
+            uint16_t age_val = 0;
+            bool has_age = false;
+            console_write("Age (1-125, required for California/UK, blank to omit): ");
+            console_read_line(a_in, sizeof(a_in), true);
+            if (a_in[0] != '\0') {
+                uint32_t acc = 0;
+                bool valid = true;
+                for (size_t i = 0; a_in[i] != '\0'; ++i) {
+                    if (a_in[i] < '0' || a_in[i] > '9') { valid = false; break; }
+                    acc = acc * 10u + static_cast<uint32_t>(a_in[i] - '0');
+                }
+                if (valid && acc >= 1 && acc <= 125) {
+                    age_val = static_cast<uint16_t>(acc);
+                    has_age = true;
+                }
+            }
+            if (users::set_user_region_and_age(u, c_in, s_in, age_val, has_age)) {
+                u->federal_compliance_ack = 1;
+                if (active_volume() && users::active_database()) {
+                    (void)users::save_database(active_volume(), users::active_database());
+                }
+                console_write_line("User region and age updated and saved.");
+            } else {
+                console_write_line("Rejected: California and United Kingdom require a valid age (1-125).");
+            }
+        } else if (str_eq(line, "2")) {
+            g_settings.section508_high_contrast = !g_settings.section508_high_contrast;
+            g_settings.vga_attr = g_settings.section508_high_contrast ? 0x0F : 0x07;
+            console_set_color(g_settings.vga_attr);
+        } else if (str_eq(line, "3")) {
+            g_settings.coppa_parental_gate = !g_settings.coppa_parental_gate;
+        } else if (str_eq(line, "4")) {
+            g_settings.regional_age_api_enabled = !g_settings.regional_age_api_enabled;
+        } else {
+            console_write_line("Unknown option.");
+        }
+    }
+}
+
 void about_system_menu() {
     console_write_line("");
     console_write_line("--- About TristOS ---");
@@ -249,7 +352,8 @@ void settings_app() {
         console_write_line("  3 - Security & Policy (Secure Boot, firewall)");
         console_write_line("  4 - About TristOS & System Info");
         console_write_line("  5 - Trist Store & OTA Update Servers");
-        console_write_line("  6 - Reset settings to defaults");
+        console_write_line("  6 - Federal Law, Region & Age Assurance");
+        console_write_line("  7 - Reset settings to defaults");
         console_write_line("  0 - Exit Settings");
         console_write("settings> ");
 
@@ -270,6 +374,8 @@ void settings_app() {
         } else if (str_eq(line, "5")) {
             store_ota::run_ota_app();
         } else if (str_eq(line, "6")) {
+            compliance_region_menu();
+        } else if (str_eq(line, "7")) {
             settings_init();
             console_set_color(g_settings.vga_attr);
             console_write_line("All settings restored to defaults.");

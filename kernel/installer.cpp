@@ -214,6 +214,8 @@ void ensure_system_entries(fs::Volume* vol) {
         ensure_file(system_dir->inode, "devmgr.texe", false, true, users::kGroupAdmins);
         ensure_file(system_dir->inode, "nettools.texe", false, true, users::kGroupAdmins);
         ensure_file(system_dir->inode, "otaupdate.texe", false, true, users::kGroupAdmins);
+        ensure_file(system_dir->inode, "tristcmd.texe", false, true, users::kGroupAdmins);
+        ensure_file(system_dir->inode, "cmdhost.texe", false, true, users::kGroupAdmins);
     }
 
     if (users_dir != nullptr) {
@@ -241,7 +243,7 @@ void ensure_system_entries(fs::Volume* vol) {
             fs::FileHandle* readme_h = nullptr;
             if (fs::open(vol, "/ProgramData/Shared/readme.txt",
                          fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &readme_h) == fs::Status::Ok) {
-                const char msg[] = "Welcome to TristOS 4.1! Try: PAINT, DEVMGR, MUSIC, HEX, NETTOOLS, HASH, TIMER, GAMES, NTFS, HWINFO.\n";
+                const char msg[] = "Welcome to TristOS 4.1.5! Try: PAINT, DEVMGR, MUSIC, HEX, NETTOOLS, HASH, TIMER, GAMES, NTFS, HWINFO, AGEAPI.\n";
                 size_t w = 0;
                 (void)fs::write(vol, readme_h, sizeof(msg) - 1, msg, &w);
                 (void)fs::close(vol, readme_h);
@@ -319,6 +321,44 @@ void ensure_system_entries(fs::Volume* vol) {
             (void)fs::write(vol, gh, sizeof(ghdr), &ghdr, &gw);
             (void)fs::write(vol, gh, sizeof(kGfxCode), kGfxCode, &gw);
             (void)fs::close(vol, gh);
+        }
+    }
+    // Ring 3 Age API consumer app (/Programs/agecheck.texe -> syscall 23 sys_get_user_age)
+    {
+        static constexpr uint8_t kAgeCheckCode[] = {
+            0x48, 0x83, 0xEC, 0x70,             // sub rsp, 112
+            0x48, 0x89, 0xE7,                   // mov rdi, rsp (&UserAgeInfo)
+            0xB8, 0x17, 0x00, 0x00, 0x00,       // mov eax, 23 (sys_get_user_age)
+            0xCD, 0x80,                         // int 0x80
+            0x48, 0x8D, 0x3D, 0x1A, 0x00, 0x00, 0x00, // lea rdi, [rip+0x1A]
+            0xBE, 0x2A, 0x00, 0x00, 0x00,       // mov esi, 42
+            0xB8, 0x01, 0x00, 0x00, 0x00,       // mov eax, 1 (sys_write)
+            0xCD, 0x80,                         // int 0x80
+            0x0F, 0xB6, 0x7C, 0x24, 0x5C,       // movzx edi, byte [rsp+92] (age_bracket)
+            0xB8, 0x02, 0x00, 0x00, 0x00,       // mov eax, 2 (sys_exit)
+            0xCD, 0x80,                         // int 0x80
+            0xEB, 0xFE,                         // jmp $
+            'R','i','n','g',' ','3',' ','a','g','e','c','h','e','c','k','.','t','e','x','e',':',' ',
+            'O','S',' ','A','g','e',' ','A','P','I',' ','i','n','t','8','0',' ','O','K','\n','\0'
+        };
+        texe::Header ahdr{};
+        ahdr.magic = texe::kTexeMagic;
+        ahdr.version = texe::kTexeVersion1;
+        ahdr.header_size = sizeof(texe::Header);
+        ahdr.subsystem = texe::Subsystem::UserApp;
+        ahdr.flags = static_cast<uint32_t>(texe::ImageFlags::UserMode);
+        ahdr.entry_offset = 0;
+        ahdr.code_offset = sizeof(texe::Header);
+        ahdr.code_size = sizeof(kAgeCheckCode);
+        ahdr.bss_size = 0;
+        ahdr.stack_reserve = 16384;
+        fs::FileHandle* ah = nullptr;
+        if (fs::open(vol, "/Programs/agecheck.texe",
+                     fs::OpenFlags::Write | fs::OpenFlags::Create | fs::OpenFlags::Truncate, &ah) == fs::Status::Ok) {
+            size_t aw = 0;
+            (void)fs::write(vol, ah, sizeof(ahdr), &ahdr, &aw);
+            (void)fs::write(vol, ah, sizeof(kAgeCheckCode), kAgeCheckCode, &aw);
+            (void)fs::close(vol, ah);
         }
     }
     // Minimal real Windows PE32+ (AMD64) executable demo (/Programs/hello_win.exe)

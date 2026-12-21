@@ -1170,7 +1170,7 @@ bool http_get(Ipv4Address server_ip,
     append_str((path && path[0]) ? path : "/");
     append_str(" HTTP/1.1\r\nHost: ");
     append_str((host_header && host_header[0]) ? host_header : "localhost");
-    append_str("\r\nUser-Agent: TristOS/4.1\r\nConnection: close\r\n\r\n");
+    append_str("\r\nUser-Agent: TristOS/4.1.5\r\nConnection: close\r\n\r\n");
 
     (void)send_tcp_segment(server_ip, g_tcp.local_port, port, g_tcp.seq, g_tcp.ack,
                            kTcpFlagAck | kTcpFlagPsh, reinterpret_cast<const uint8_t*>(req), rpos);
