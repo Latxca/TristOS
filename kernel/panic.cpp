@@ -165,7 +165,7 @@ void yellow_screen_of_stupidity(
         write_at(6,  4, "STATUS: Unrecoverable kernel-level catastrophe.", ATTR_RED_SCREEN);
     }
 
-    write_at(8,  4, "PRAY TO YOUR GOD NOW. THE ANGEL OF COMPUTER DEATH HAS ARRIVED.", ATTR_RED_SCREEN);
+    write_at(8,  4, "DON'T WASTE A PRAYER TO YOUR GOD NOW. THE ANGEL OF COMPUTER DEATH HAS ARRIVED.", ATTR_RED_SCREEN);
 
     write_at(11, 4, "SUBSYSTEM :", ATTR_RED_SCREEN);
     write_at(11, 16, subsystem ? subsystem : "HARDWARE", ATTR_RED_SCREEN);
